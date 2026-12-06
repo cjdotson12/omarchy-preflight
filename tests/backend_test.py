@@ -239,6 +239,20 @@ check("the hook's check is final", v["final"] is True)
 p.refresh_baseline()
 check("after the final check the snapshot moves to the new version",
       p.read_json(p.PRE_UPDATE_PATH)["version"] == "4.6.0-1")
+sent = []
+p.run = (lambda real: (lambda argv, *a, **k: (sent.append(argv), (0, "", ""))[1] if argv[0] == "omarchy-notification-send" else real(argv, *a, **k)))(p.run)
+check("simulations against a test cache never notify the real desktop", p.send_notification("low", "h", "b", "{}") == (0, "") and not sent)
+saved = (p.verify_after_update, p.cmd_status, p.wait_for_shell)
+p.verify_after_update = lambda force=False: v
+p.cmd_status = lambda fresh=False: {}
+p.wait_for_shell = lambda t: False
+os.environ["PREFLIGHT_CACHE_DIR"] = ""
+p.cmd_post_update()
+os.environ["PREFLIGHT_CACHE_DIR"] = p.CACHE_DIR
+p.verify_after_update, p.cmd_status, p.wait_for_shell = saved
+check("the after-update notification names the problem, not just 'something'",
+      bool(sent) and "someone.gone is missing" in sent[-1][7] and "something" not in sent[-1][7], sent[-1:])
+check("the after-update notification says what to do", bool(sent) and "Reinstall" in sent[-1][8], sent[-1:])
 check("a dismissed check stays hidden", (p.cmd_dismiss_verify() and p.verify_after_update()) is None)
 
 # ---- hook and menu entry -------------------------------------------------------------

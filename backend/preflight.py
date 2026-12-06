@@ -1594,6 +1594,16 @@ def risk_message(report):
     return headline, body
 
 
+def send_notification(urgency, headline, body, payload):
+    """Desktop notification that opens the panel. Silent when Preflight runs against a test cache
+    (PREFLIGHT_CACHE_DIR) or with PREFLIGHT_NO_NOTIFY=1, so simulations never reach the real desktop."""
+    if os.environ.get("PREFLIGHT_NO_NOTIFY") or os.environ.get("PREFLIGHT_CACHE_DIR"):
+        return 0, ""
+    code, _, err = run(["omarchy-notification-send", "--app-name", "Preflight", "-g", "\U000F05D5", "-u", urgency,
+                        headline, body, "--exec"] + SUMMON + [payload], timeout=10)
+    return code, err
+
+
 def cmd_notify():
     """Notify once per change in (target, risk, blockers). Returns what it sent."""
     report = read_json(REPORT_PATH, None)
@@ -1606,8 +1616,7 @@ def cmd_notify():
         return {"ok": True, "sent": False}
     headline, body = risk_message(report)
     urgency = "normal" if s["risk"] == "high" else "low"
-    code, _, err = run(["omarchy-notification-send", "--app-name", "Preflight", "-g", "\U000F05D5", "-u", urgency,
-                        headline, body, "--exec"] + SUMMON + ["{}"], timeout=10)
+    code, err = send_notification(urgency, headline, body, "{}")
     if code != 0:
         return {"ok": False, "error": clip(err or "notification failed", 200)}
     write_json(NOTIFIED_PATH, key)
@@ -1654,17 +1663,22 @@ def cmd_post_update():
     bad = sum(1 for i in v["items"] if i["severity"] == "high")
     replaced = sum(1 for i in v["items"] if i["severity"] == "warn")
     if bad:
-        headline, urgency = f"Omarchy {to} is installed, but something needs fixing", "critical"
-        body = (f"{plural(bad, 'problem', 'problems')} after the update. Click to see what to do"
-                + (" or how to go back." if v.get("canRestore") else "."))
+        problems = [i for i in v["items"] if i["severity"] == "high"]
+        # Name the problem; "something needs fixing" makes people guess.
+        if len(problems) == 1:
+            headline = f"After updating to Omarchy {to}: {problems[0]['title']}"
+        else:
+            headline = f"After updating to Omarchy {to}: {len(problems)} plugins need attention"
+        urgency = "critical"
+        body = (f"{problems[0]['action']} Click for details"
+                + (" or to go back to before the update." if v.get("canRestore") else "."))
     elif replaced:
         headline, urgency = f"Omarchy {to} is installed", "normal"
         body = "Your plugins all work. The update undid a change to one of Omarchy's own files; Preflight kept a copy."
     else:
         headline, urgency = f"Omarchy {to} is installed", "low"
         body = "Everything Preflight checks came through: your plugins all still work."
-    run(["omarchy-notification-send", "--app-name", "Preflight", "-g", "\U000F05D5", "-u", urgency, headline, body,
-         "--exec"] + SUMMON + ['{"view":"after"}'], timeout=10)
+    send_notification(urgency, headline, body, '{"view":"after"}')
     return 0
 
 
