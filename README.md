@@ -1,6 +1,6 @@
 # Preflight for Omarchy
 
-![The Preflight report for the 4.5 → 4.6 update on a ThinkPad](preview.png)
+![Preflight: know what an Omarchy update will change on your computer, before you run it. The report shows a safe-to-update verdict, download size, restart and undo, and each app the update swaps.](preview.png)
 
 **Know what an Omarchy update will change on your computer, and whether it's safe, before you run it.**
 
