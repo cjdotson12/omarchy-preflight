@@ -4,7 +4,8 @@ import Quickshell.Io
 import "Model.js" as Model
 
 // Preflight's background half. Loaded when the shell starts, no window. It:
-//   - adds the post-update hook and the Update > Preflight menu entry (once, idempotent),
+//   - writes nothing outside its own folders on its own: the post-update hook and the Update > Preflight
+//     menu entry are added only when you press "Add both" on the panel's setup card,
 //   - looks for a pending Omarchy release every few hours (same pace as the built-in update icon),
 //   - builds the report as soon as one appears,
 //   - and sends one notification whenever the risk for that release changes.
@@ -81,16 +82,11 @@ Item {
     }
   }
 
-  // Ways in that live outside the shell: the post-update hook and the menu row.
-  Process {
-    id: installProc
-    command: root.argv(["install"])
-    running: true
-    stdout: StdioCollector {}
-    onExited: function(exitCode) {
-      var r = Model.lastJson(stdout.text)
-      if (!r || r.ok !== true) console.warn("preflight: could not add the hook or menu entry:", stdout.text)
-    }
+  // The setup card's two answers. Both refresh the status so the card goes away.
+  function setUp(accept) {
+    var p = oneShot.createObject(root, { command: argv([accept ? "install" : "setup-skip"]) })
+    p.exited.connect(function() { root.refresh(false) })
+    p.running = true
   }
 
   Process {
@@ -101,6 +97,8 @@ Item {
       var s = Model.parseStatus(stdout.text)
       root.status = s
       if (!s.ok) return
+      // First run: one notification pointing at the setup card (the backend makes sure it's sent once).
+      if (!s.setup.asked) welcomeProc.running = true
       if (s.report && (!root.report.ok || root.report.target !== s.report.target || root.report.generatedAt !== s.report.generatedAt)) root.loadReport()
       if (s.report) notifyProc.running = true
       // A new Omarchy release appeared and nothing has looked at it yet.
@@ -132,6 +130,11 @@ Item {
       var r = Model.parseReport(stdout.text)
       if (r.ok) root.report = r
     }
+  }
+
+  Process {
+    id: welcomeProc
+    command: root.argv(["welcome"])
   }
 
   // Sends at most one notification per change in risk; the backend remembers what it sent.

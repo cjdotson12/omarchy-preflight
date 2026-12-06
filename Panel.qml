@@ -58,6 +58,16 @@ Item {
   readonly property string copyGlyph: glyph(0xF018F)
   readonly property string overviewGlyph: glyph(0xF05D5)
 
+  readonly property string chevronDown: glyph(0xF0140)
+  readonly property string chevronRight: glyph(0xF0142)
+  readonly property string downloadGlyph: glyph(0xF01DA)
+  readonly property string restartGlyph: glyph(0xF0709)
+  readonly property string undoGlyph: glyph(0xF054C)
+
+  function tint(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+  function firstSentence(t) { var i = t.indexOf(". "); return i < 0 ? t : t.slice(0, i + 1) }
+  function restSentences(t) { var i = t.indexOf(". "); return i < 0 ? "" : t.slice(i + 2) }
+
   function sevGlyph(sev) { return sev === "high" ? highGlyph : (sev === "warn" ? warnGlyph : (sev === "ok" ? okGlyph : infoGlyph)) }
   function sevColor(sev) { return sev === "high" ? urgent : (sev === "warn" ? accent : (sev === "ok" ? foreground : dim)) }
   function riskSev(risk) { return risk === "high" ? "high" : (risk === "medium" ? "warn" : "ok") }
@@ -301,15 +311,28 @@ Item {
                 }
                 Repeater {
                   model: root.sections
-                  NavRow {
+                  Column {
                     required property var modelData
                     required property int index
                     width: sectionList.width
-                    rowIndex: index + 1
-                    glyphText: root.sevGlyph(modelData.severity)
-                    glyphColor: root.sevColor(modelData.severity)
-                    title: modelData.title
-                    subtitle: modelData.headline
+                    spacing: Style.space(2)
+                    // A heading each time the severity changes says what the icons below it mean.
+                    Heading {
+                      visible: index === 0 || root.sections[index - 1].severity !== modelData.severity
+                      leftPadding: Style.space(10)
+                      topPadding: Style.space(10)
+                      bottomPadding: Style.space(2)
+                      text: Model.groupLabel(modelData.severity)
+                      color: modelData.severity === "high" ? root.urgent : root.dim
+                    }
+                    NavRow {
+                      width: sectionList.width
+                      rowIndex: index + 1
+                      glyphText: root.sevGlyph(modelData.severity)
+                      glyphColor: root.sevColor(modelData.severity)
+                      title: modelData.title
+                      subtitle: modelData.headline
+                    }
                   }
                 }
               }
@@ -331,6 +354,69 @@ Item {
                 id: detailCol
                 width: detail.width - Style.space(8)
                 spacing: Style.space(14)
+
+                // ---- first run: ask before touching anything in ~/.config
+                Rectangle {
+                  id: setupCard
+                  visible: root.svc !== null && root.status.ok && !root.status.setup.asked && (root.selected === 0 || !root.reportCurrent)
+                  width: parent.width
+                  implicitHeight: setupCol.implicitHeight + Style.space(28)
+                  radius: Style.cornerRadius * 1.5
+                  color: root.tint(root.accent, 0.08)
+                  border.width: 1
+                  border.color: root.tint(root.accent, 0.4)
+                  ColumnLayout {
+                    id: setupCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: Style.space(14)
+                    spacing: Style.space(10)
+                    PlainText { text: "Finish setting up Preflight"; font.bold: true; font.pixelSize: Style.font.heading }
+                    PlainText {
+                      Layout.fillWidth: true
+                      wrapMode: Text.Wrap
+                      font.pixelSize: Style.font.bodySmall
+                      text: "Preflight already watches for updates and notifies you. Two optional extras need a small change in your settings folder, so nothing is added until you choose:"
+                    }
+                    Repeater {
+                      model: [
+                        { title: "Update → Preflight in the Omarchy menu", detail: "Adds one marked line to " + root.status.setup.menuPath },
+                        { title: "Check your plugins after every update", detail: "Adds a small script to " + root.status.setup.hookPath + ", which omarchy update runs when it finishes" }
+                      ]
+                      RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: Style.space(10)
+                        PlainText { Layout.alignment: Qt.AlignTop; text: "+"; color: root.accent; font.bold: true }
+                        ColumnLayout {
+                          Layout.fillWidth: true
+                          spacing: 0
+                          PlainText { Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData.title; font.bold: true; font.pixelSize: Style.font.bodySmall }
+                          PlainText { Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; text: modelData.detail; color: root.dim; font.pixelSize: Style.font.caption }
+                        }
+                      }
+                    }
+                    RowLayout {
+                      spacing: Style.space(8)
+                      Button {
+                        text: "Add both"
+                        bordered: true
+                        foreground: root.foreground
+                        accent: root.accent
+                        tooltipText: "Adds the menu entry and the after-update check. Remove them any time with: preflight.py uninstall"
+                        onClicked: root.svc.setUp(true)
+                      }
+                      Button {
+                        text: "Not now"
+                        foreground: root.dim
+                        accent: root.accent
+                        tooltipText: "Nothing is added. Preflight still notifies you about updates; it just won't check your plugins afterwards"
+                        onClicked: root.svc.setUp(false)
+                      }
+                    }
+                  }
+                }
 
                 // ---- no report yet
                 PlainText {
@@ -359,124 +445,150 @@ Item {
 
                 // ---- overview
                 Column {
+                  id: overviewCol
                   visible: root.reportCurrent && root.selected === 0
                   width: parent.width
-                  spacing: Style.space(16)
+                  spacing: Style.space(18)
 
-                  RowLayout {
+                  readonly property string riskSevNow: root.riskSev(root.reportCurrent ? root.svc.report.risk : "low")
+
+                  // The answer, big: is it safe?
+                  Rectangle {
                     width: parent.width
-                    spacing: Style.space(10)
-                    PlainText {
-                      Layout.alignment: Qt.AlignTop
-                      text: root.sevGlyph(root.riskSev(root.reportCurrent ? root.svc.report.risk : "low"))
-                      color: root.sevColor(root.riskSev(root.reportCurrent ? root.svc.report.risk : "low"))
-                      font.pixelSize: Style.font.title
-                    }
-                    PlainText {
-                      Layout.fillWidth: true
-                      wrapMode: Text.Wrap
-                      text: root.summary.verdict
-                      font.pixelSize: Style.font.title
-                      font.bold: true
+                    implicitHeight: heroRow.implicitHeight + Style.space(28)
+                    radius: Style.cornerRadius * 1.5
+                    color: root.tint(overviewCol.riskSevNow === "high" ? root.urgent : root.accent, 0.10)
+                    border.width: 1
+                    border.color: root.tint(overviewCol.riskSevNow === "high" ? root.urgent : root.accent, 0.35)
+                    RowLayout {
+                      id: heroRow
+                      anchors.left: parent.left
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      anchors.leftMargin: Style.space(16)
+                      anchors.rightMargin: Style.space(16)
+                      spacing: Style.space(14)
+                      PlainText {
+                        // "Safe, changes ahead" is still safe: a check, not a warning triangle.
+                        text: overviewCol.riskSevNow === "high" ? root.highGlyph : root.okGlyph
+                        color: overviewCol.riskSevNow === "high" ? root.urgent : root.accent
+                        font.pixelSize: Style.font.display
+                      }
+                      ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.space(2)
+                        PlainText { Layout.fillWidth: true; wrapMode: Text.Wrap; text: root.firstSentence(root.summary.verdict); font.pixelSize: Style.font.title; font.bold: true }
+                        PlainText { Layout.fillWidth: true; wrapMode: Text.Wrap; visible: text !== ""; text: root.restSentences(root.summary.verdict); color: root.dim }
+                      }
                     }
                   }
 
-                  // The facts everyone asks: how big, will it restart, can I undo it.
-                  Flow {
+                  // The three facts everyone asks: how big, will it restart, can I undo it.
+                  RowLayout {
+                    width: parent.width
+                    spacing: Style.space(10)
+                    StatTile {
+                      visible: root.summary.download !== ""
+                      glyphText: root.downloadGlyph
+                      value: Model.splitFact(root.summary.download).value
+                      label: Model.splitFact(root.summary.download).label
+                    }
+                    StatTile {
+                      glyphText: root.restartGlyph
+                      glyphColor: root.summary.restart ? root.accent : root.foreground
+                      value: root.summary.restart ? "Restart" : "No restart"
+                      label: root.summary.restart ? "needed afterwards" : "needed"
+                    }
+                    StatTile {
+                      glyphText: root.undoGlyph
+                      glyphColor: root.summary.undo ? root.foreground : root.urgent
+                      value: root.summary.undo ? "Undo" : "No undo"
+                      label: root.summary.undo ? "snapshot taken first" : "no snapshot set up"
+                    }
+                  }
+
+                  // What to do first.
+                  Column {
                     width: parent.width
                     spacing: Style.space(8)
-                    Repeater {
-                      model: {
-                        var f = []
-                        if (root.summary.download !== "") f.push({ text: root.summary.download, sev: "info" })
-                        f.push(root.summary.restart ? { text: "Restart needed afterwards", sev: "warn" } : { text: "No restart needed", sev: "ok" })
-                        f.push(root.summary.undo ? { text: "You can undo it", sev: "ok" } : { text: "Can't be undone", sev: "high" })
-                        return f
+                    Heading { text: "Before you update" }
+                    RowLayout {
+                      visible: root.summary.before.length === 0
+                      width: parent.width
+                      spacing: Style.space(10)
+                      PlainText { text: root.okGlyph; Layout.alignment: Qt.AlignTop }
+                      PlainText {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: "Nothing to do. Press Update now when you're ready; it asks before it starts."
                       }
+                    }
+                    Repeater {
+                      model: root.summary.before
                       Rectangle {
                         required property var modelData
-                        implicitWidth: factRow.implicitWidth + Style.space(18)
-                        implicitHeight: factRow.implicitHeight + Style.space(10)
-                        radius: height / 2
-                        color: "transparent"
+                        required property int index
+                        width: parent.width
+                        implicitHeight: stepRow.implicitHeight + Style.space(20)
+                        radius: Style.cornerRadius
+                        color: root.tint(root.urgent, 0.08)
                         border.width: 1
-                        border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.2)
-                        Row {
-                          id: factRow
-                          anchors.centerIn: parent
-                          spacing: Style.space(6)
-                          PlainText { text: root.sevGlyph(modelData.sev); color: root.sevColor(modelData.sev); font.pixelSize: Style.font.bodySmall }
-                          PlainText { text: modelData.text; font.pixelSize: Style.font.bodySmall }
+                        border.color: root.tint(root.urgent, 0.4)
+                        RowLayout {
+                          id: stepRow
+                          anchors.left: parent.left
+                          anchors.right: parent.right
+                          anchors.top: parent.top
+                          anchors.margins: Style.space(10)
+                          spacing: Style.space(10)
+                          Rectangle {
+                            Layout.alignment: Qt.AlignTop
+                            implicitWidth: Style.space(24)
+                            implicitHeight: Style.space(24)
+                            radius: width / 2
+                            color: root.urgent
+                            PlainText { anchors.centerIn: parent; text: index + 1; font.bold: true; font.pixelSize: Style.font.bodySmall; color: Commons.Color.popups.background }
+                          }
+                          ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Style.space(6)
+                            PlainText { Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData.title; font.bold: true }
+                            PlainText { Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData.action; font.pixelSize: Style.font.bodySmall }
+                            CommandBox { Layout.fillWidth: true; command: modelData.command; visible: modelData.command !== "" }
+                          }
                         }
                       }
                     }
                   }
 
-                  // What to do first, as a numbered list.
-                  Column {
-                    visible: root.summary.before.length > 0
-                    width: parent.width
-                    spacing: Style.space(10)
-                    Heading { text: "Before you update" }
-                    Repeater {
-                      model: root.summary.before
-                      ColumnLayout {
-                        required property var modelData
-                        required property int index
-                        width: parent.width
-                        spacing: Style.space(4)
-                        PlainText { Layout.fillWidth: true; wrapMode: Text.Wrap; text: (index + 1) + ". " + modelData.title; font.bold: true }
-                        PlainText { Layout.fillWidth: true; Layout.leftMargin: Style.space(20); wrapMode: Text.Wrap; text: modelData.action; color: root.foreground }
-                        CommandBox { Layout.fillWidth: true; Layout.leftMargin: Style.space(20); command: modelData.command; visible: modelData.command !== "" }
-                      }
-                    }
-                  }
-
-                  // What will be different afterwards.
+                  // What will be different afterwards: swaps drawn as before → after, the rest as short lines.
                   Column {
                     visible: root.summary.notice.length > 0
                     width: parent.width
-                    spacing: Style.space(6)
+                    spacing: Style.space(8)
                     Heading { text: "What you'll notice afterwards" }
                     Repeater {
                       model: root.summary.notice
-                      PlainText { required property string modelData; width: parent.width; wrapMode: Text.Wrap; text: "•  " + modelData }
+                      Item {
+                        required property var modelData
+                        width: parent.width
+                        implicitHeight: modelData.visual ? noticeVisual.implicitHeight : noticeLine.implicitHeight
+                        VisualView { id: noticeVisual; visible: !!modelData.visual; width: parent.width; v: modelData.visual }
+                        RowLayout {
+                          id: noticeLine
+                          visible: !modelData.visual
+                          width: parent.width
+                          spacing: Style.space(8)
+                          PlainText { Layout.alignment: Qt.AlignTop; text: "•"; color: root.accent }
+                          PlainText { Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData.text; font.pixelSize: Style.font.bodySmall }
+                        }
+                      }
                     }
                     LinkText {
                       visible: root.summary.noticeMore > 0
-                      text: "…and " + root.summary.noticeMore + " more. See What changes on this computer."
-                      onActivated: root.selectSection("changes")
-                    }
-                  }
-
-                  PlainText {
-                    visible: root.summary.before.length === 0
-                    width: parent.width
-                    wrapMode: Text.Wrap
-                    color: root.dim
-                    text: "There's nothing you need to do first. When you're ready, press Update now: a terminal opens and asks you to confirm before anything starts."
-                  }
-
-                  // What the icons mean.
-                  Column {
-                    width: parent.width
-                    spacing: Style.space(4)
-                    Heading { text: "What the icons mean" }
-                    Repeater {
-                      model: Model.LEGEND
-                      Row {
-                        required property var modelData
-                        spacing: Style.space(8)
-                        PlainText { text: root.sevGlyph(modelData.severity); color: root.sevColor(modelData.severity); font.pixelSize: Style.font.bodySmall }
-                        PlainText { text: modelData.label; color: root.dim; font.pixelSize: Style.font.bodySmall }
-                      }
-                    }
-                    PlainText {
-                      width: parent.width
-                      wrapMode: Text.Wrap
-                      color: root.dim
+                      text: "+ " + root.summary.noticeMore + " more in What changes on this computer"
                       font.pixelSize: Style.font.bodySmall
-                      text: "Pick a topic on the left for the details. Press T to show technical details (file paths, versions and the exact changes)."
+                      onActivated: root.selectSection("changes")
                     }
                   }
                 }
@@ -499,9 +611,13 @@ Item {
                     color: root.dim
                     text: root.current ? root.current.explain : ""
                   }
-                  Repeater {
-                    model: root.current ? root.current.items : []
-                    ItemRow { required property var modelData; width: detailCol.width; entry: modelData }
+                  Column {
+                    width: parent.width
+                    spacing: Style.space(8)
+                    Repeater {
+                      model: root.current ? root.current.items : []
+                      ItemRow { required property var modelData; width: detailCol.width; entry: modelData }
+                    }
                   }
                   PlainText {
                     visible: root.current !== null && root.current.items.length === 0
@@ -535,9 +651,13 @@ Item {
                 font.bold: true
                 text: root.verify ? (root.verify.ok ? "Everything Preflight checks came through the update." : "Something didn't come through the update.") : ""
               }
-              Repeater {
-                model: root.verify ? root.verify.items : []
-                ItemRow { required property var modelData; width: afterCol.width; entry: modelData }
+              Column {
+                width: parent.width
+                spacing: Style.space(8)
+                Repeater {
+                  model: root.verify ? root.verify.items : []
+                  ItemRow { required property var modelData; width: afterCol.width; entry: modelData }
+                }
               }
               PlainText {
                 visible: root.verify !== null && root.verify.canRestore
@@ -722,69 +842,284 @@ Item {
     }
   }
 
-  component ItemRow: ColumnLayout {
+  // A finding as a card. Anything that asks something of you stays open with a "What to do" box; the rest
+  // shows a quiet "Nothing to do" tag and folds its explanation away (click to open, T opens everything).
+  component ItemRow: Rectangle {
     id: ir
     property var entry: ({})
-    spacing: Style.space(4)
+    readonly property bool act: Model.needsAction(entry)
+    readonly property string rest: Model.actionRest(entry)
+    readonly property bool hasMore: (entry.detail || "") !== "" || (!act && rest !== "") || (entry.command || "") !== ""
+                                   || (entry.tech || "") !== ""
+    property bool open: act || entry.severity === "high"
+    readonly property bool showBody: open || root.technical
+    readonly property color tone: root.sevColor(entry.severity)
 
-    RowLayout {
-      Layout.fillWidth: true
+    implicitHeight: irCol.implicitHeight + Style.space(20)
+    radius: Style.cornerRadius
+    color: entry.severity === "high" ? root.tint(root.urgent, 0.08) : root.tint(root.foreground, 0.04)
+    border.width: entry.severity === "high" ? 1 : 0
+    border.color: root.tint(root.urgent, 0.45)
+
+    ColumnLayout {
+      id: irCol
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.margins: Style.space(10)
       spacing: Style.space(8)
+
+      Item {
+        Layout.fillWidth: true
+        implicitHeight: irHead.implicitHeight
+        MouseArea {
+          id: headMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          enabled: ir.entry.url !== "" || (ir.hasMore && !root.technical)
+          cursorShape: Qt.PointingHandCursor
+          onClicked: ir.entry.url !== "" ? root.openUrl(ir.entry.url) : (ir.open = !ir.open)
+        }
+        RowLayout {
+          id: irHead
+          width: parent.width
+          spacing: Style.space(10)
+          PlainText { Layout.alignment: Qt.AlignTop; text: root.sevGlyph(ir.entry.severity); color: ir.tone }
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(2)
+            PlainText {
+              Layout.fillWidth: true
+              wrapMode: Text.Wrap
+              text: ir.entry.title || ""
+              font.bold: ir.entry.severity === "high" || ir.entry.severity === "warn"
+              color: ir.entry.url !== "" ? root.accent : root.foreground
+              font.underline: ir.entry.url !== "" && headMouse.containsMouse
+            }
+            PlainText { visible: (ir.entry.meta || "") !== ""; text: ir.entry.meta || ""; color: root.dim; font.pixelSize: Style.font.caption }
+          }
+          Pill { visible: !ir.act && (ir.entry.action || "") !== ""; label: "Nothing to do"; Layout.alignment: Qt.AlignTop }
+          PlainText {
+            visible: ir.hasMore && !root.technical && ir.entry.url === ""
+            Layout.alignment: Qt.AlignTop
+            text: ir.open ? root.chevronDown : root.chevronRight
+            color: root.dim
+          }
+        }
+      }
+
+      VisualView { visible: ir.entry.visual !== null && ir.entry.visual !== undefined; Layout.fillWidth: true; Layout.leftMargin: Style.space(26); v: ir.entry.visual || null }
+
       PlainText {
-        Layout.alignment: Qt.AlignTop
-        text: root.sevGlyph(ir.entry.severity)
-        color: root.sevColor(ir.entry.severity)
+        visible: ir.showBody && (ir.entry.detail || "") !== ""
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.space(26)
+        wrapMode: Text.Wrap
+        text: ir.entry.detail || ""
+        color: root.dim
+        font.pixelSize: Style.font.bodySmall
       }
       PlainText {
+        visible: ir.showBody && !ir.act && ir.rest !== ""
         Layout.fillWidth: true
+        Layout.leftMargin: Style.space(26)
         wrapMode: Text.Wrap
-        text: ir.entry.title || ""
-        font.bold: ir.entry.severity === "high" || ir.entry.severity === "warn"
-        color: ir.entry.url !== "" ? root.accent : root.foreground
-        font.underline: ir.entry.url !== "" && linkMouse.containsMouse
-        MouseArea {
-          id: linkMouse
-          anchors.fill: parent
-          enabled: ir.entry.url !== ""
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: root.openUrl(ir.entry.url)
+        text: ir.rest
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      // What to do, set apart so it's the one thing you read.
+      Rectangle {
+        visible: ir.act
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.space(26)
+        implicitHeight: actCol.implicitHeight + Style.space(14)
+        radius: Style.cornerRadius
+        color: root.tint(ir.entry.severity === "high" ? root.urgent : root.accent, 0.10)
+        ColumnLayout {
+          id: actCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.leftMargin: Style.space(10)
+          anchors.rightMargin: Style.space(10)
+          spacing: Style.space(2)
+          PlainText { text: "What to do"; font.pixelSize: Style.font.caption; font.bold: true; color: ir.entry.severity === "high" ? root.urgent : root.accent }
+          PlainText { Layout.fillWidth: true; wrapMode: Text.Wrap; text: ir.entry.action || ""; font.pixelSize: Style.font.bodySmall }
+        }
+      }
+
+      CommandBox {
+        visible: (ir.entry.command || "") !== "" && (ir.act || ir.showBody)
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.space(26)
+        command: ir.entry.command || ""
+      }
+      PlainText {
+        visible: root.technical && (ir.entry.tech || "") !== ""
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.space(26)
+        wrapMode: Text.WrapAnywhere
+        text: ir.entry.tech || ""
+        color: root.dim
+        font.pixelSize: Style.font.caption
+      }
+    }
+  }
+
+  // Before → after, chips, or a small table: whatever the finding carries.
+  component VisualView: Column {
+    id: vv
+    property var v: null
+    readonly property string kind: v ? v.kind : ""
+    spacing: Style.space(6)
+
+    Repeater {
+      model: vv.kind === "swap" ? vv.v.swaps : []
+      Flow {
+        id: swapFlow
+        required property var modelData
+        readonly property var swap: modelData
+        width: vv.width
+        spacing: Style.space(6)
+        Repeater {
+          model: swapFlow.swap.from
+          Chip { required property string modelData; label: modelData; struck: true }
+        }
+        PlainText { text: "→"; color: root.accent; height: Style.space(24); verticalAlignment: Text.AlignVCenter }
+        Chip { label: swapFlow.swap.to; strong: true }
+        PlainText {
+          visible: swapFlow.swap.role !== ""
+          text: swapFlow.swap.role
+          color: root.dim
+          height: Style.space(24)
+          verticalAlignment: Text.AlignVCenter
+          font.pixelSize: Style.font.bodySmall
         }
       }
     }
-    PlainText {
-      visible: (ir.entry.detail || "") !== ""
-      Layout.fillWidth: true
-      Layout.leftMargin: Style.space(24)
-      wrapMode: Text.Wrap
-      text: ir.entry.detail || ""
-      color: root.foreground
-      opacity: 0.85
-      font.pixelSize: Style.font.bodySmall
+
+    Flow {
+      visible: vv.kind === "chips"
+      width: vv.width
+      spacing: Style.space(6)
+      Repeater {
+        model: vv.kind === "chips" ? vv.v.items : []
+        Chip { required property string modelData; label: modelData }
+      }
+      PlainText {
+        visible: vv.kind === "chips" && vv.v.more > 0
+        text: "+" + (vv.v ? vv.v.more : 0) + " more"
+        color: root.dim
+        height: Style.space(24)
+        verticalAlignment: Text.AlignVCenter
+        font.pixelSize: Style.font.bodySmall
+      }
+    }
+
+    Repeater {
+      model: vv.kind === "rows" ? vv.v.rows : []
+      RowLayout {
+        required property var modelData
+        width: vv.width
+        spacing: Style.space(12)
+        Item {
+          Layout.preferredWidth: modelData.keys !== "" ? Math.min(vv.width * 0.45, Style.space(250)) : Math.min(vv.width * 0.3, Style.space(150))
+          Layout.alignment: Qt.AlignTop
+          implicitHeight: modelData.keys !== "" ? caps.implicitHeight : rowName.implicitHeight
+          KeyCaps { id: caps; visible: modelData.keys !== ""; combo: modelData.keys }
+          PlainText { id: rowName; visible: modelData.keys === ""; width: parent.width; text: modelData.name; font.bold: true; font.pixelSize: Style.font.bodySmall; wrapMode: Text.Wrap }
+        }
+        PlainText { Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; wrapMode: Text.Wrap; text: modelData.note; color: root.dim; font.pixelSize: Style.font.bodySmall }
+        Pill { visible: modelData.tag !== ""; label: modelData.tag; tone: modelData.tag === "removed" ? root.urgent : root.accent; Layout.alignment: Qt.AlignTop }
+      }
     }
     PlainText {
-      visible: (ir.entry.action || "") !== ""
-      Layout.fillWidth: true
-      Layout.leftMargin: Style.space(24)
-      wrapMode: Text.Wrap
-      text: "What to do: " + (ir.entry.action || "")
-      color: ir.entry.severity === "high" ? root.urgent : root.accent
-      font.pixelSize: Style.font.bodySmall
-    }
-    CommandBox {
-      visible: (ir.entry.command || "") !== ""
-      Layout.fillWidth: true
-      Layout.leftMargin: Style.space(24)
-      command: ir.entry.command || ""
-    }
-    PlainText {
-      visible: root.technical && (ir.entry.tech || "") !== ""
-      Layout.fillWidth: true
-      Layout.leftMargin: Style.space(24)
-      wrapMode: Text.WrapAnywhere
-      text: ir.entry.tech || ""
+      visible: vv.kind === "rows" && vv.v.more > 0
+      text: "+" + (vv.v ? vv.v.more : 0) + " more"
       color: root.dim
-      font.pixelSize: Style.font.caption
+      font.pixelSize: Style.font.bodySmall
+    }
+  }
+
+  component Chip: Rectangle {
+    id: chip
+    property string label: ""
+    property bool struck: false
+    property bool strong: false
+    implicitWidth: chipText.implicitWidth + Style.space(16)
+    implicitHeight: Style.space(24)
+    radius: Style.cornerRadius
+    color: chip.strong ? root.tint(root.accent, 0.16) : root.tint(root.foreground, chip.struck ? 0.04 : 0.08)
+    PlainText {
+      id: chipText
+      anchors.centerIn: parent
+      text: chip.label
+      font.pixelSize: Style.font.bodySmall
+      font.bold: chip.strong
+      font.strikeout: chip.struck
+      color: chip.strong ? root.accent : (chip.struck ? root.dim : root.foreground)
+    }
+  }
+
+  component KeyCaps: Row {
+    id: kc
+    property string combo: ""
+    spacing: Style.space(3)
+    Repeater {
+      model: Model.keyCaps(kc.combo)
+      Rectangle {
+        required property string modelData
+        implicitWidth: Math.max(capText.implicitWidth + Style.space(10), implicitHeight)
+        implicitHeight: capText.implicitHeight + Style.space(6)
+        radius: Style.cornerRadius / 2
+        color: root.tint(root.foreground, 0.08)
+        border.width: 1
+        border.color: root.tint(root.foreground, 0.22)
+        PlainText { id: capText; anchors.centerIn: parent; text: modelData; font.pixelSize: Style.font.caption; font.bold: true }
+      }
+    }
+  }
+
+  component Pill: Rectangle {
+    id: pill
+    property string label: ""
+    property color tone: root.dim
+    implicitWidth: pillText.implicitWidth + Style.space(14)
+    implicitHeight: pillText.implicitHeight + Style.space(4)
+    radius: height / 2
+    color: "transparent"
+    border.width: 1
+    border.color: root.tint(pill.tone, 0.5)
+    PlainText { id: pillText; anchors.centerIn: parent; text: pill.label; color: pill.tone; font.pixelSize: Style.font.caption }
+  }
+
+  component StatTile: Rectangle {
+    id: st
+    property string glyphText: ""
+    property color glyphColor: root.foreground
+    property string value: ""
+    property string label: ""
+    Layout.fillWidth: true
+    Layout.preferredWidth: 1
+    implicitHeight: stRow.implicitHeight + Style.space(20)
+    radius: Style.cornerRadius
+    color: root.tint(root.foreground, 0.05)
+    RowLayout {
+      id: stRow
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(12)
+      anchors.rightMargin: Style.space(12)
+      spacing: Style.space(10)
+      PlainText { text: st.glyphText; color: st.glyphColor; font.pixelSize: Style.font.heading }
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 0
+        PlainText { Layout.fillWidth: true; text: st.value; font.bold: true }
+        PlainText { Layout.fillWidth: true; text: st.label; color: root.dim; font.pixelSize: Style.font.bodySmall }
+      }
     }
   }
 }

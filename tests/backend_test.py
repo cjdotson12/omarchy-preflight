@@ -188,8 +188,10 @@ sec = p.check_core([("qt6-base", "6.12.0-3", "6.12.1-1"), ("qt6-declarative", "6
 titles = [i["title"] for i in sec["items"]]
 check("a kernel or Hyprland update says to restart", titles[0] == "Restart after updating", titles)
 core_line = next(i for i in sec["items"] if "core part" in i["title"])
-check("core parts are one plain line, each with what it does", "Hyprland (draws and arranges your windows)" in core_line["detail"], core_line)
-check("Qt's three packages count once", core_line["detail"].count("Qt 6") == 1, core_line["detail"])
+core_rows = core_line["visual"]["rows"]
+check("core parts are a table, each with what it does",
+      {"name": "Hyprland", "note": "draws and arranges your windows", "tag": "bigger update"} in core_rows, core_rows)
+check("Qt's three packages count once", [r["name"] for r in core_rows].count("Qt 6") == 1, core_rows)
 check("versions live in the technical details", "0.56.2 → 0.57.2" in core_line.get("tech", "") and "0.56" not in core_line["detail"], core_line)
 
 # ---- post-update: shell log scan --------------------------------------------------
@@ -260,7 +262,14 @@ p.HOOKS_DIR = os.path.join(TMP, "hooks")
 p.MENU_PATH = os.path.join(TMP, "menu.jsonc")
 original = '{\n  "personal": {"label":"Personal"}\n  // a comment\n}\n'
 write(p.MENU_PATH, original)
+check("nothing is set up until asked", p.setup_state() == dict(p.setup_state(), hook=False, menu=False, asked=False))
+check("the welcome notification goes out once", p.cmd_welcome()["sent"] is True and p.cmd_welcome()["sent"] is False)
+check("the setup card is still waiting after the welcome", p.setup_state()["asked"] is False)
+check("not now is remembered and writes nothing", p.cmd_setup_skip()["ok"] and p.setup_state()["asked"] is True
+      and not os.path.exists(p.MENU_PATH.replace("menu.jsonc", "none")) and p.read_text(p.MENU_PATH) == original)
+os.remove(p.SETUP_PATH)
 check("install adds both", p.cmd_install() == {"ok": True, "hook": "added", "menu": "added"})
+check("adding both counts as an answer", p.setup_state()["asked"] and p.setup_state()["hook"] and p.setup_state()["menu"])
 check("install is idempotent", p.cmd_install() == {"ok": True, "hook": "present", "menu": "present"})
 menu = open(p.MENU_PATH).read()
 check("no comment follows a value on the same line (Omarchy's reader only strips whole-line comments)",

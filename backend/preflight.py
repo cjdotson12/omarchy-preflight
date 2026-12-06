@@ -12,6 +12,9 @@ Commands (all print one JSON object on stdout):
   notify            Send a desktop notification if the risk for the pending release changed.
   post-update       Run by the post-update hook: check plugins and edits survived, notify, print a summary.
   install           Add the post-update hook and the Update > Preflight menu entry (idempotent).
+                    Only run when you press "Add both" on the panel's setup card, or by hand.
+  setup-skip        Record that you declined the setup card, so it stops asking.
+  welcome           The one-time "Preflight is on" notification that points at the setup card.
   uninstall         Remove both.
 
 Nothing here runs anything from the downloaded packages: they are unpacked into the cache and
@@ -80,6 +83,7 @@ STATUS_PATH = os.path.join(CACHE_DIR, "status.json")
 PRE_UPDATE_PATH = os.path.join(CACHE_DIR, "pre-update.json")
 VERIFY_PATH = os.path.join(CACHE_DIR, "verify.json")
 NOTIFIED_PATH = os.path.join(CACHE_DIR, "notified.json")
+SETUP_PATH = os.path.join(CACHE_DIR, "setup.json")
 EDITS_DIR = os.path.join(CACHE_DIR, "edits")
 PLUGIN_ID = "io.github.cjdotson12.preflight"
 HOOKS_DIR = os.environ.get("PREFLIGHT_HOOKS_DIR") or os.path.join(XDG_CONFIG, "omarchy", "hooks")
@@ -186,13 +190,16 @@ def upstream_version(pkgver):
     return re.sub(r"(\d)(rc|beta|alpha)(\d*)$", r"\1-\2\3", v)
 
 
-def item(severity, title, detail="", action="", command="", tech=""):
+def item(severity, title, detail="", action="", command="", tech="", visual=None, meta=""):
     """One finding. Every field is written for a specific reader:
     title   what happens, in plain words (anyone)
     detail  what it means for you (anyone)
     action  what to do; "Nothing to do" is said explicitly when that's the answer (anyone)
     command a command to copy, when there is one (anyone who wants it)
     tech    paths, versions, raw script descriptions (the curious; hidden unless asked for)
+    visual  structured form the panel draws instead of prose: {"kind": "swap", "swaps": [{from, to, role}]},
+            {"kind": "chips", "items": [...]}, or {"kind": "rows", "rows": [{name|keys, note, tag}]} (see chips, table)
+    meta    one short dim line next to the title ("8 comments · active Dec 5")
     """
     d = {"severity": severity, "title": clip(title, 160), "detail": clip(detail, 600)}
     if action:
@@ -201,7 +208,23 @@ def item(severity, title, detail="", action="", command="", tech=""):
         d["command"] = clip(command, 300)
     if tech:
         d["tech"] = clip(tech, 900)
+    if visual:
+        d["visual"] = visual
+    if meta:
+        d["meta"] = clip(meta, 80)
     return d
+
+
+def chips(names, limit=16):
+    names = [clip(n, 40) for n in names]
+    return {"kind": "chips", "items": names[:limit], "more": max(0, len(names) - limit)}
+
+
+def table(entries, limit=12):
+    out = []
+    for e in entries[:limit]:
+        out.append({k: clip(v, 120) for k, v in e.items() if v})
+    return {"kind": "rows", "rows": out, "more": max(0, len(entries) - limit)}
 
 
 def section(sid, title, items, headline_ok, headline=None, explain=""):
@@ -752,7 +775,9 @@ def check_bindings(old, new):
                                       f'Open ~/.config/hypr/{b["file"]} and change o.bind to o.rebind on the line for '
                                       f'"{b["raw"]}". That keeps yours and drops the new one.',
                                       f'omarchy launch editor ~/.config/hypr/{b["file"]}',
-                                      f'{b["file"]}: o.bind("{b["raw"]}") vs new default "{desc}"'))
+                                      f'{b["file"]}: o.bind("{b["raw"]}") vs new default "{desc}"',
+                                      table([{"keys": k, "note": f'Yours: {b["desc"] or "your own action"}'},
+                                            {"keys": k, "note": f'New: {desc or "a new default"}', "tag": "new"}])))
     for b in mine:
         if b["fn"] == "o.rebind" and b["keys"] in old_b and b["keys"] not in new_b:
             k = pretty_keys(b["keys"])
@@ -761,7 +786,8 @@ def check_bindings(old, new):
                               "and o.rebind only replaces shortcuts that exist.",
                               f'After updating, open ~/.config/hypr/{b["file"]} and change o.rebind to o.bind on that line.',
                               f'omarchy launch editor ~/.config/hypr/{b["file"]}',
-                              f'{b["file"]}: o.rebind("{b["raw"]}"); default removed'))
+                              f'{b["file"]}: o.rebind("{b["raw"]}"); default removed',
+                              table([{"keys": k, "note": b["desc"] or "your own action"}])))
     for keys in sorted(old_b):
         if keys in mine_keys or not human_key(keys):
             continue
@@ -770,18 +796,19 @@ def check_bindings(old, new):
             if re.sub(r"\W", "", old_b[keys].lower()) == re.sub(r"\W", "", new_b[keys].lower()):
                 continue
             items.append(item("warn", f"{k} will do something different",
-                              f'Now: "{old_b[keys]}". After the update: "{new_b[keys]}".', "Nothing to do; just a heads-up."))
+                              f'Now: "{old_b[keys]}". After the update: "{new_b[keys]}".', "Nothing to do; just a heads-up.",
+                              "", "", table([{"keys": k, "note": f"{old_b[keys]} → {new_b[keys]}"}])))
         elif keys not in new_b and not defaults_off:
             items.append(item("warn", f"{k} will stop working",
                               f'It does "{old_b[keys] or "something"}" today. The update removes that shortcut.',
-                              "Nothing to do, unless you use it. Then you can add it back yourself in "
-                              "~/.config/hypr/bindings.lua.", "",
-                              f"Removed default: {keys}"))
+                              "Nothing to do. If you use it, add it back yourself in ~/.config/hypr/bindings.lua.", "",
+                              f"Removed default: {keys}", table([{"keys": k, "note": old_b[keys] or "", "tag": "removed"}])))
     added = sorted(k for k in new_b if k not in old_b and k not in mine_keys and human_key(k))
     if added and not defaults_off:
-        items.append(item("info", plural(len(added), "new shortcut", "new shortcuts"),
+        items.append(item("info", plural(len(added), "new shortcut", "new shortcuts"), "",
+                          "Nothing to do. Press Super + K any time to see every shortcut.", "",
                           "; ".join(f"{pretty_keys(k)}: {new_b[k]}" if new_b[k] else pretty_keys(k) for k in added[:10]),
-                          "Nothing to do. Press Super + K any time to see every shortcut."))
+                          table([{"keys": pretty_keys(k), "note": new_b[k]} for k in added], 10)))
     items.sort(key=lambda i: {"high": 0, "warn": 1, "info": 2, "ok": 3}[i["severity"]])
     if not any(i["severity"] in ("high",) for i in items):
         items.append(item("ok", "None of the shortcuts you set yourself are affected", "", "Nothing to do."))
@@ -882,6 +909,24 @@ def plain_change(desc):
     return desc
 
 
+def change_visual(desc):
+    """The same changes plain_change describes, as before → after pairs the panel can draw."""
+    swaps = []
+    if desc.startswith("Replace "):
+        for part in re.split(r",\s+and\s+(?=\S+(?: \S+){0,3} with )", desc[len("Replace "):]):
+            m = re.match(r"^(.+?) with (.+?)(?: as (?:the|your) (.+))?$", part.strip())
+            if not m:
+                return None
+            old, new, role = m.groups()
+            swaps.append({"from": [x for x in re.split(r",\s*|\s+and\s+", old) if x][:4],
+                          "to": re.sub(r"^the ", "", new), "role": role or ""})
+        return {"kind": "swap", "swaps": swaps}
+    m = re.match(r"^Offer to switch the default browser from (.+?) to (.+)$", desc)
+    if m:
+        return {"kind": "swap", "swaps": [{"from": [m.group(1)], "to": m.group(2), "role": "browser, if you say yes"}]}
+    return None
+
+
 def plugins_calling(packages):
     """[(plugin name, program)] for user plugins whose code mentions a program from these packages."""
     programs = set()
@@ -951,17 +996,17 @@ def check_migrations(new, profile):
     if removed:
         desc = package_descriptions(removed)
         users = plugins_calling(removed)
-        what = "; ".join(f"{p} ({desc.get(p, 'no description').split(' (')[0]})" for p in removed)
         items.append(item("high" if users else "warn",
                           f"Removes {plural(len(removed), 'program', 'programs')} you have: {listing(removed)}",
                           (f"Your plugin {users[0][0]} uses {users[0][1]}, so it will stop working properly. " if users else "")
-                          + "They are: " + what + ". Omarchy's own apps take their place (see below).",
+                          + "Omarchy's own apps take their place.",
                           "If you use any of them, reinstall them after updating. Otherwise nothing to do.",
                           "omarchy pkg add " + " ".join(removed),
-                          "Removed by: " + ", ".join(sorted(set(d for d in notice if any(r in d.lower() for r in removed))))[:400]))
+                          "Removed by: " + ", ".join(sorted(set(d for d in notice if any(r in d.lower() for r in removed))))[:400],
+                          table([{"name": p, "note": desc.get(p, "").split(" (")[0]} for p in removed])))
     for d in notice:
         items.append(item("warn", plain_change(d), glossary_for(d), "Nothing to do; just a heads-up.", "",
-                          f"Omarchy's description: {d}"))
+                          f"Omarchy's description: {d}", change_visual(d)))
     if looks:
         items.append(item("warn", f"App icons, title bars and launchers look different ({len(looks)})",
                           "Icons are redrawn in your theme's colors, some apps get new title bars, and the app "
@@ -984,9 +1029,9 @@ def check_migrations(new, profile):
     if new_pkgs:
         desc = package_descriptions(new_pkgs, checkupdates_db())
         items.append(item("info", f"Installs {plural(len(new_pkgs), 'new program', 'new programs')}",
-                          "Mostly the new Omarchy apps and what they need: " + listing(new_pkgs, 8) + ".",
+                          "Mostly the new Omarchy apps and what they need.",
                           "Nothing to do.", "",
-                          "; ".join(f"{p}: {desc.get(p, '')}" for p in new_pkgs)))
+                          "; ".join(f"{p}: {desc.get(p, '')}" for p in new_pkgs), chips(new_pkgs)))
     if skipped:
         items.append(item("ok", (f"{skipped} more are for other computers" if skipped > 1 else "1 more is for another computer")
                           + " and will skip this one",
@@ -1086,18 +1131,18 @@ def check_defaults(old, new):
     if untouched:
         items.append(item("info", f"{plural(len(untouched), 'setting file has', 'setting files have')} a newer default you can take",
                           "You never changed " + ("it" if len(untouched) == 1 else "these") + ", but Omarchy doesn't "
-                          "replace setting files on its own: " + listing(untouched, 8) + ".",
+                          "replace setting files on its own.",
                           "Nothing to do. If you want Omarchy's new version, refresh it after updating; your current "
                           "file is backed up first.",
                           f"omarchy refresh config {untouched[0]}",
-                          "; ".join(f"omarchy refresh config {r}" for r in untouched)))
+                          "; ".join(f"omarchy refresh config {r}" for r in untouched), chips(untouched)))
     if edited:
         items.append(item("info", f"{plural(len(edited), 'setting file you changed keeps', 'setting files you changed keep')} your version",
                           "Omarchy improved its default for " + ("this file" if len(edited) == 1 else "these files")
-                          + ", but yours has your own edits, so it stays exactly as it is: " + listing(edited, 8) + ".",
+                          + ", but yours has your own edits, so it stays exactly as it is.",
                           "Nothing to do. To see what Omarchy changed, compare after updating.",
                           f"diff ~/.config/{edited[0]} $OMARCHY_PATH/config/{edited[0]}",
-                          "; ".join(f"diff ~/.config/{r} $OMARCHY_PATH/config/{r}" for r in edited)))
+                          "; ".join(f"diff ~/.config/{r} $OMARCHY_PATH/config/{r}" for r in edited), chips(edited)))
     return section("defaults", "Your settings files", items, "All up to date",
                    "Nothing changes; newer defaults available" if items else "All up to date",
                    explain="When you installed Omarchy it copied its settings into ~/.config. Updates never "
@@ -1139,15 +1184,15 @@ def check_core(rows, download=None):
         if jump == "rebuild":
             continue
         big += jump == "feature"
-        lines.append(f"{name} ({what}){' — a bigger update' if jump == 'feature' else ''}")
+        lines.append({"name": name, "note": what, "tag": "bigger update" if jump == "feature" else ""})
         tech.append(f"{', '.join(n for n, _, _ in matches)} {upstream_version(old)} → {upstream_version(new)}"
                     f" ({'feature' if jump == 'feature' else 'fix'} release)")
     if lines:
         items.append(item("info", f"{plural(len(lines), 'core part', 'core parts')} of the system update"
                           + (f", {big} with bigger changes" if big else ""),
-                          "; ".join(lines) + ".",
+                          "",
                           "Nothing to do. If your screen, sound, Wi-Fi or sleep misbehaves afterwards, these are the "
-                          "likely cause, and the snapshot can take you back.", "", "; ".join(tech)))
+                          "likely cause, and the snapshot can take you back.", "", "; ".join(tech), table(lines, 16)))
     size = ""
     if download:
         size = f", {download}"
@@ -1276,10 +1321,9 @@ def check_known_issues(target, profile):
                 continue
             seen.add(num)
             reactions = (it.get("reactions") or {}).get("total_count", 0)
-            d = item("info", f"#{num} {it.get('title', '')}",
-                     f"{it.get('comments', 0)} comments, last active {str(it.get('updated_at', ''))[:10]}. Open it to "
-                     "read the details, or add a comment if it happens to you too.",
-                     f"https://github.com/{GITHUB_REPO}/issues/{num}")
+            d = item("info", f"#{num} {it.get('title', '')}", "",
+                     f"https://github.com/{GITHUB_REPO}/issues/{num}",
+                     meta=f"{plural(it.get('comments', 0), 'comment', 'comments')} · last active {str(it.get('updated_at', ''))[:10]}")
             items.append(d)
     if errors == len(queries[:4]):
         items = [item("info", "Couldn't reach GitHub to look for known problems", "Check your connection and press Check again.")]
@@ -1289,7 +1333,8 @@ def check_known_issues(target, profile):
                   explain=f"Open bug reports on Omarchy's GitHub that mention your {hw}"
                           + (" or your graphics card" if "nvidia" in profile["gpus"] else "")
                           + ", or regressions in this release. Other people reported them; they may already "
-                          "affect you today and aren't necessarily caused by this update.")
+                          "affect you today and aren't necessarily caused by this update. Click one to read it, "
+                          "or to add a comment if it happens to you too.")
     sec["hardware"] = hw
     return sec
 
@@ -1328,7 +1373,8 @@ def summarize(report, sections):
     first = [dict(i, section=s.get("title", "")) for s in sections for i in s["items"] if i["severity"] == "high"]
     order = ("changes", "plugins", "patches", "keybindings", "core")
     by_id = {s["id"]: s for s in sections}
-    notice = [i.get("title", "") for sid in order for i in by_id.get(sid, {"items": []})["items"] if i["severity"] == "warn"]
+    notice = [{"text": i.get("title", ""), **({"visual": i["visual"]} if (i.get("visual") or {}).get("kind") == "swap" else {})}
+              for sid in order for i in by_id.get(sid, {"items": []})["items"] if i["severity"] == "warn"]
     risk = report.get("risk", "low")
     if risk == "high":
         verdict = f"Do {plural(len(first), 'thing', 'things')} before you update."
@@ -1422,6 +1468,7 @@ def cmd_status(fresh):
     status["verify"] = verify_after_update()
     refresh_baseline()
     status["config"] = CONFIG
+    status["setup"] = setup_state()
     status["ok"] = True
     return status
 
@@ -1792,7 +1839,50 @@ def uninstall_hook():
     return "absent"
 
 
+# Preflight writes nothing outside its own folders until you say so. The panel shows a setup card listing
+# exactly what "install" adds; "install" and "setup-skip" both record that you answered.
+
+def setup_present():
+    hook = os.path.join(HOOKS_DIR, "post-update.d", HOOK_NAME)
+    menu = os.path.exists(MENU_PATH) and f'"{MENU_ID}"' in strip_jsonc_comments(read_text(MENU_PATH))
+    return {"hook": os.path.isfile(hook), "menu": bool(menu)}
+
+
+def setup_state():
+    present = setup_present()
+    answered = (read_json(SETUP_PATH, {}) or {}).get("answered") is True
+    return {"hook": present["hook"], "menu": present["menu"], "asked": answered or present["hook"] or present["menu"],
+            "hookPath": os.path.join(HOOKS_DIR, "post-update.d", HOOK_NAME).replace(HOME, "~"),
+            "menuPath": MENU_PATH.replace(HOME, "~")}
+
+
+def mark_setup(**fields):
+    state = read_json(SETUP_PATH, {})
+    state = state if isinstance(state, dict) else {}
+    state.update(fields)
+    write_json(SETUP_PATH, state)
+
+
+def cmd_setup_skip():
+    mark_setup(answered=True)
+    return {"ok": True}
+
+
+def cmd_welcome():
+    """One notification, the first time the plugin runs, pointing at the setup card. Never repeats."""
+    state = read_json(SETUP_PATH, {}) or {}
+    if setup_state()["asked"] or state.get("welcomed"):
+        return {"ok": True, "sent": False}
+    code, err = send_notification("low", "Preflight is on",
+                                  "It will tell you what each Omarchy update changes. Click to finish setting it up.", "{}")
+    if code != 0:
+        return {"ok": False, "error": clip(err or "notification failed", 200)}
+    mark_setup(welcomed=True)
+    return {"ok": True, "sent": True}
+
+
 def cmd_install():
+    mark_setup(answered=True)
     return {"ok": True, "hook": install_hook(), "menu": install_menu()}
 
 
@@ -1830,6 +1920,10 @@ def main(argv):
             out(cmd_notify())
         elif cmd == "install":
             out(cmd_install())
+        elif cmd == "setup-skip":
+            out(cmd_setup_skip())
+        elif cmd == "welcome":
+            out(cmd_welcome())
         elif cmd == "uninstall":
             out(cmd_uninstall())
         elif cmd == "post-update":
