@@ -355,6 +355,69 @@ Item {
                 width: detail.width - Style.space(8)
                 spacing: Style.space(14)
 
+                // ---- first run: ask before touching anything in ~/.config
+                Rectangle {
+                  id: setupCard
+                  visible: root.svc !== null && root.status.ok && !root.status.setup.asked && (root.selected === 0 || !root.reportCurrent)
+                  width: parent.width
+                  implicitHeight: setupCol.implicitHeight + Style.space(28)
+                  radius: Style.cornerRadius * 1.5
+                  color: root.tint(root.accent, 0.08)
+                  border.width: 1
+                  border.color: root.tint(root.accent, 0.4)
+                  ColumnLayout {
+                    id: setupCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: Style.space(14)
+                    spacing: Style.space(10)
+                    PlainText { text: "Finish setting up Preflight"; font.bold: true; font.pixelSize: Style.font.heading }
+                    PlainText {
+                      Layout.fillWidth: true
+                      wrapMode: Text.Wrap
+                      font.pixelSize: Style.font.bodySmall
+                      text: "Preflight already watches for updates and notifies you. Two optional extras need a small change in your settings folder, so nothing is added until you choose:"
+                    }
+                    Repeater {
+                      model: [
+                        { title: "Update → Preflight in the Omarchy menu", detail: "Adds one marked line to " + root.status.setup.menuPath },
+                        { title: "Check your plugins after every update", detail: "Adds a small script to " + root.status.setup.hookPath + ", which omarchy update runs when it finishes" }
+                      ]
+                      RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: Style.space(10)
+                        PlainText { Layout.alignment: Qt.AlignTop; text: "+"; color: root.accent; font.bold: true }
+                        ColumnLayout {
+                          Layout.fillWidth: true
+                          spacing: 0
+                          PlainText { Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData.title; font.bold: true; font.pixelSize: Style.font.bodySmall }
+                          PlainText { Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; text: modelData.detail; color: root.dim; font.pixelSize: Style.font.caption }
+                        }
+                      }
+                    }
+                    RowLayout {
+                      spacing: Style.space(8)
+                      Button {
+                        text: "Add both"
+                        bordered: true
+                        foreground: root.foreground
+                        accent: root.accent
+                        tooltipText: "Adds the menu entry and the after-update check. Remove them any time with: preflight.py uninstall"
+                        onClicked: root.svc.setUp(true)
+                      }
+                      Button {
+                        text: "Not now"
+                        foreground: root.dim
+                        accent: root.accent
+                        tooltipText: "Nothing is added. Preflight still notifies you about updates; it just won't check your plugins afterwards"
+                        onClicked: root.svc.setUp(false)
+                      }
+                    }
+                  }
+                }
+
                 // ---- no report yet
                 PlainText {
                   visible: !root.reportCurrent

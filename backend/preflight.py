@@ -12,6 +12,9 @@ Commands (all print one JSON object on stdout):
   notify            Send a desktop notification if the risk for the pending release changed.
   post-update       Run by the post-update hook: check plugins and edits survived, notify, print a summary.
   install           Add the post-update hook and the Update > Preflight menu entry (idempotent).
+                    Only run when you press "Add both" on the panel's setup card, or by hand.
+  setup-skip        Record that you declined the setup card, so it stops asking.
+  welcome           The one-time "Preflight is on" notification that points at the setup card.
   uninstall         Remove both.
 
 Nothing here runs anything from the downloaded packages: they are unpacked into the cache and
@@ -80,6 +83,7 @@ STATUS_PATH = os.path.join(CACHE_DIR, "status.json")
 PRE_UPDATE_PATH = os.path.join(CACHE_DIR, "pre-update.json")
 VERIFY_PATH = os.path.join(CACHE_DIR, "verify.json")
 NOTIFIED_PATH = os.path.join(CACHE_DIR, "notified.json")
+SETUP_PATH = os.path.join(CACHE_DIR, "setup.json")
 EDITS_DIR = os.path.join(CACHE_DIR, "edits")
 PLUGIN_ID = "io.github.cjdotson12.preflight"
 HOOKS_DIR = os.environ.get("PREFLIGHT_HOOKS_DIR") or os.path.join(XDG_CONFIG, "omarchy", "hooks")
@@ -1464,6 +1468,7 @@ def cmd_status(fresh):
     status["verify"] = verify_after_update()
     refresh_baseline()
     status["config"] = CONFIG
+    status["setup"] = setup_state()
     status["ok"] = True
     return status
 
@@ -1834,7 +1839,50 @@ def uninstall_hook():
     return "absent"
 
 
+# Preflight writes nothing outside its own folders until you say so. The panel shows a setup card listing
+# exactly what "install" adds; "install" and "setup-skip" both record that you answered.
+
+def setup_present():
+    hook = os.path.join(HOOKS_DIR, "post-update.d", HOOK_NAME)
+    menu = os.path.exists(MENU_PATH) and f'"{MENU_ID}"' in strip_jsonc_comments(read_text(MENU_PATH))
+    return {"hook": os.path.isfile(hook), "menu": bool(menu)}
+
+
+def setup_state():
+    present = setup_present()
+    answered = (read_json(SETUP_PATH, {}) or {}).get("answered") is True
+    return {"hook": present["hook"], "menu": present["menu"], "asked": answered or present["hook"] or present["menu"],
+            "hookPath": os.path.join(HOOKS_DIR, "post-update.d", HOOK_NAME).replace(HOME, "~"),
+            "menuPath": MENU_PATH.replace(HOME, "~")}
+
+
+def mark_setup(**fields):
+    state = read_json(SETUP_PATH, {})
+    state = state if isinstance(state, dict) else {}
+    state.update(fields)
+    write_json(SETUP_PATH, state)
+
+
+def cmd_setup_skip():
+    mark_setup(answered=True)
+    return {"ok": True}
+
+
+def cmd_welcome():
+    """One notification, the first time the plugin runs, pointing at the setup card. Never repeats."""
+    state = read_json(SETUP_PATH, {}) or {}
+    if setup_state()["asked"] or state.get("welcomed"):
+        return {"ok": True, "sent": False}
+    code, err = send_notification("low", "Preflight is on",
+                                  "It will tell you what each Omarchy update changes. Click to finish setting it up.", "{}")
+    if code != 0:
+        return {"ok": False, "error": clip(err or "notification failed", 200)}
+    mark_setup(welcomed=True)
+    return {"ok": True, "sent": True}
+
+
 def cmd_install():
+    mark_setup(answered=True)
     return {"ok": True, "hook": install_hook(), "menu": install_menu()}
 
 
@@ -1872,6 +1920,10 @@ def main(argv):
             out(cmd_notify())
         elif cmd == "install":
             out(cmd_install())
+        elif cmd == "setup-skip":
+            out(cmd_setup_skip())
+        elif cmd == "welcome":
+            out(cmd_welcome())
         elif cmd == "uninstall":
             out(cmd_uninstall())
         elif cmd == "post-update":

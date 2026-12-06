@@ -192,7 +192,7 @@ function parseStatus(raw) {
   var s = typeof raw === "string" ? lastJson(raw) : raw
   if (!s || typeof s !== "object" || s.ok !== true) {
     return { ok: false, error: s ? str(s.error || "Could not check for updates", 300) : "", checkedAt: 0, current: "",
-             target: "", pending: 0, plugins: [], report: null, verify: null, config: parseConfig(null) }
+             target: "", pending: 0, plugins: [], report: null, verify: null, config: parseConfig(null), setup: parseSetup(null) }
   }
   var report = null
   if (s.report && typeof s.report === "object") {
@@ -230,8 +230,18 @@ function parseStatus(raw) {
     plugins: plugins,
     report: report,
     verify: verify,
-    config: parseConfig(s.config)
+    config: parseConfig(s.config),
+    setup: parseSetup(s.setup)
   }
+}
+
+// Whether the menu entry and post-update hook are in place, and whether you've answered the setup card.
+// A missing answer counts as answered, so an old backend never makes the card nag.
+function parseSetup(raw) {
+  var s = raw && typeof raw === "object" ? raw : {}
+  return { menu: s.menu === true, hook: s.hook === true, asked: s.asked !== false,
+           menuPath: str(s.menuPath || "~/.config/omarchy/extensions/omarchy-menu.jsonc", 200),
+           hookPath: str(s.hookPath || "~/.config/omarchy/hooks/post-update.d/preflight", 200) }
 }
 
 function parseConfig(c) {
@@ -298,6 +308,6 @@ function orderedSections(sections) {
 if (typeof module !== "undefined") {
   module.exports = { str: str, lastJson: lastJson, safeUrl: safeUrl, parseReport: parseReport, parseStatus: parseStatus,
                      shortVersion: shortVersion, ago: ago, parseConfig: parseConfig, initialView: initialView,
-                     orderedSections: orderedSections, riskLabel: riskLabel, parseVisual: parseVisual, keyCaps: keyCaps,
+                     orderedSections: orderedSections, riskLabel: riskLabel, parseVisual: parseVisual, parseSetup: parseSetup, keyCaps: keyCaps,
                      needsAction: needsAction, actionRest: actionRest, splitFact: splitFact, groupLabel: groupLabel, parseSummary: parseSummary, LEGEND: LEGEND, severityRank: severityRank }
 }

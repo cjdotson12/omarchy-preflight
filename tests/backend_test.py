@@ -262,7 +262,14 @@ p.HOOKS_DIR = os.path.join(TMP, "hooks")
 p.MENU_PATH = os.path.join(TMP, "menu.jsonc")
 original = '{\n  "personal": {"label":"Personal"}\n  // a comment\n}\n'
 write(p.MENU_PATH, original)
+check("nothing is set up until asked", p.setup_state() == dict(p.setup_state(), hook=False, menu=False, asked=False))
+check("the welcome notification goes out once", p.cmd_welcome()["sent"] is True and p.cmd_welcome()["sent"] is False)
+check("the setup card is still waiting after the welcome", p.setup_state()["asked"] is False)
+check("not now is remembered and writes nothing", p.cmd_setup_skip()["ok"] and p.setup_state()["asked"] is True
+      and not os.path.exists(p.MENU_PATH.replace("menu.jsonc", "none")) and p.read_text(p.MENU_PATH) == original)
+os.remove(p.SETUP_PATH)
 check("install adds both", p.cmd_install() == {"ok": True, "hook": "added", "menu": "added"})
+check("adding both counts as an answer", p.setup_state()["asked"] and p.setup_state()["hook"] and p.setup_state()["menu"])
 check("install is idempotent", p.cmd_install() == {"ok": True, "hook": "present", "menu": "present"})
 menu = open(p.MENU_PATH).read()
 check("no comment follows a value on the same line (Omarchy's reader only strips whole-line comments)",
