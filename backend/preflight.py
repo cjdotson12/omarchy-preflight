@@ -57,7 +57,7 @@ CONFIG_PATH = os.environ.get("PREFLIGHT_CONFIG") or os.path.join(XDG_CONFIG, "om
 
 def load_config():
     """Optional ~/.config/omarchy/preflight.json: {"checkHours": 6, "autoAnalyze": true, "githubLookups": true}."""
-    cfg = {"checkHours": 6, "autoAnalyze": True, "githubLookups": True}
+    cfg = {"checkHours": 6, "autoAnalyze": True, "githubLookups": True, "showTechnical": False}
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             user = json.load(f)
@@ -66,7 +66,7 @@ def load_config():
     if isinstance(user, dict):
         if isinstance(user.get("checkHours"), int) and 1 <= user["checkHours"] <= 48:
             cfg["checkHours"] = user["checkHours"]
-        for k in ("autoAnalyze", "githubLookups"):
+        for k in ("autoAnalyze", "githubLookups", "showTechnical"):
             if isinstance(user.get(k), bool):
                 cfg[k] = user[k]
     return cfg
@@ -186,27 +186,163 @@ def upstream_version(pkgver):
     return re.sub(r"(\d)(rc|beta|alpha)(\d*)$", r"\1-\2\3", v)
 
 
-def item(severity, title, detail="", action=""):
-    d = {"severity": severity, "title": clip(title, 160), "detail": clip(detail)}
+def item(severity, title, detail="", action="", command="", tech=""):
+    """One finding. Every field is written for a specific reader:
+    title   what happens, in plain words (anyone)
+    detail  what it means for you (anyone)
+    action  what to do; "Nothing to do" is said explicitly when that's the answer (anyone)
+    command a command to copy, when there is one (anyone who wants it)
+    tech    paths, versions, raw script descriptions (the curious; hidden unless asked for)
+    """
+    d = {"severity": severity, "title": clip(title, 160), "detail": clip(detail, 600)}
     if action:
-        d["action"] = clip(action, 200)
+        d["action"] = clip(action, 300)
+    if command:
+        d["command"] = clip(command, 300)
+    if tech:
+        d["tech"] = clip(tech, 900)
     return d
 
 
-def section(sid, title, items, headline_ok, headline=None):
+def section(sid, title, items, headline_ok, headline=None, explain=""):
     order = {"high": 3, "warn": 2, "info": 1, "ok": 0}
     worst = max((order[i["severity"]] for i in items), default=0)
     severity = {3: "high", 2: "warn", 1: "info", 0: "ok"}[worst]
     if headline is None:
         n_high = sum(1 for i in items if i["severity"] == "high")
         n_warn = sum(1 for i in items if i["severity"] == "warn")
-        headline = headline_ok if not items else (
-            f"{n_high} will break" if n_high else (f"{n_warn} to review" if n_warn else f"{len(items)} noted"))
+        headline = headline_ok if not any(i["severity"] in ("high", "warn") for i in items) else (
+            plural(n_high, "thing to do first", "things to do first") if n_high else
+            plural(n_warn, "change you'll notice", "changes you'll notice"))
     extra = max(0, len(items) - MAX_ITEMS)
     items = items[:MAX_ITEMS]
     if extra:
         items.append(item("info", f"…and {extra} more"))
-    return {"id": sid, "title": title, "severity": severity, "headline": clip(headline, 120), "items": items}
+    return {"id": sid, "title": title, "severity": severity, "headline": clip(headline, 120),
+            "explain": clip(explain, 400), "items": items}
+
+
+GLOSSARY = {
+    "nautilus": "Nautilus is the file manager you have now.",
+    "files": "Files is Omarchy's new file manager; it still opens with Super + Shift + F.",
+    "folio": "Folio is Omarchy's new file manager.",
+    "evince": "Evince is the PDF and document viewer you have now.",
+    "papers": "Papers is the newer GNOME document viewer that takes its place.",
+    "imv": "imv is the image viewer you have now.",
+    "mpv": "mpv is the video player you have now.",
+    "omaview": "Omaview is Omarchy's new viewer for photos, videos and music.",
+    "plymouth": "Plymouth draws the screen you see while the computer boots.",
+    "sddm": "SDDM is the login screen you have now.",
+    "greetd": "greetd runs Omarchy's new login screen.",
+    "limine": "Limine is the boot menu you see when the computer starts.",
+    "yaru": "Yaru is an icon theme; app icons will look different.",
+    "qtengine": "Some apps (those built with Qt) will pick up your theme differently.",
+    "google chrome": "Google Chrome is Google's browser; Chromium is the open-source version you have now.",
+    "zram": "zram is compressed memory the system uses before it falls back to the disk.",
+    "mise": "mise installs developer tools; these now come from the normal package manager instead.",
+    "dock": "The dock is the app bar Omarchy shows on floating workspaces.",
+    "close button": "Those apps lose their own × button; close windows with Super + W as always.",
+}
+
+
+COMPONENTS = [
+    # (pattern, plain name, what it is)
+    (r"^linux(-omarchy|-zen|-lts|-hardened|-aurora)?$", "Linux kernel", "the core of the system; it talks to your hardware"),
+    (r"^hyprland$", "Hyprland", "draws and arranges your windows"),
+    (r"^aquamarine$", "Aquamarine", "the part of Hyprland that talks to your screens"),
+    (r"^quickshell$", "Quickshell", "runs Omarchy's bar, menus and every plugin"),
+    (r"^qt6-(base|declarative|wayland)$", "Qt 6", "the toolkit the bar, menus and plugins are built with"),
+    (r"^mesa$", "Mesa", "graphics drivers for Intel and AMD"),
+    (r"^nvidia(-open|-utils|-580xx.*)?(-dkms)?$", "NVIDIA driver", "graphics driver for NVIDIA cards"),
+    (r"^linux-firmware$", "Firmware", "small programs your Wi-Fi, Bluetooth and graphics chips load at startup"),
+    (r"^systemd$", "systemd", "starts and supervises everything in the background"),
+    (r"^pipewire$", "PipeWire", "handles all sound"),
+    (r"^glibc$", "glibc", "the basic library nearly every program uses"),
+    (r"^omarchy-hyprland-titlebars$", "Omarchy titlebars", "draws the title bar on floating windows"),
+]
+
+
+RESTART_PATTERNS = (r"^linux(-omarchy|-zen|-lts|-hardened|-aurora)?$", r"^linux-firmware$", r"^systemd$", r"^glibc$",
+                    r"^mesa$", r"^nvidia", r"^hyprland$", r"^aquamarine$")
+
+
+# Changes you'll see on day one, each listed on its own.
+NOTICE_RE = re.compile(r"^(replace\b|offer to switch|switch the default|(?!keep|bring back|restore|leave|install |give |"
+                       r"show |match |remove the .* launcher).*\b(dock|close button|login screen|screensaver)\b)", re.I)
+# Visual touches, listed together.
+LOOKS_RE = re.compile(r"\b(icons?|title ?bars?|launchers?|theme)\b", re.I)
+
+
+TUNING_RE = re.compile(r"zram|swap|memory|huge pages|THP|OOM|slice|NMI|watchdog|cpuidle|noatime|compress|fstab|kernel|"
+                       r"initramfs|EFI|Limine|boot|power|CPU|journal|udev|module|firmware|DSP|Wi-Fi|suspend|sleep|"
+                       r"hibernat|compaction|scheduler|latency|APST|ntsync", re.I)
+
+
+TOOLS_RE = re.compile(r"\bmise\b|instead of mise|coding agent|agents?\b|AGENTS|skills?\b|\bPi\b|herdr|\bgh\b|\bgit\b|CLI|"
+                      r"CMake|local models?|harness|Antigravity|Grok|Cursor", re.I)
+
+
+def plural(n, one, many):
+    return f"{n} {one}" if n == 1 else f"{n} {many}"
+
+
+def listing(names, limit=6):
+    names = list(names)
+    if len(names) <= limit:
+        return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1] if names else ""
+    return ", ".join(names[:limit]) + f" and {len(names) - limit} more"
+
+
+# Plain words for the names that show up in Omarchy's change notes. Used to add a "what is that?" line.
+
+
+def glossary_for(text):
+    t = " " + text.lower() + " "
+    return " ".join(v for k, v in GLOSSARY.items() if re.search(rf"(?<![\w-]){re.escape(k)}(?![\w-])", t))
+
+
+def package_descriptions(names, sync_db=None):
+    """{name: description} from pacman (installed packages), or from the pending sync db for new ones."""
+    out = {}
+    if not names:
+        return out
+    argv = ["pacman", "-Qi"] + list(names) if sync_db is None else ["pacman", "-Si", "--dbpath", sync_db] + list(names)
+    _, stdout, _ = run(argv, timeout=30)
+    name = None
+    for line in stdout.splitlines():
+        if line.startswith("Name"):
+            name = line.split(":", 1)[1].strip()
+        elif line.startswith("Description") and name:
+            out[name] = line.split(":", 1)[1].strip()
+    return out
+
+
+def pretty_keys(keys):
+    """'ALT + CTRL + SUPER + COMMA' -> 'Super + Ctrl + Alt + ,' in Omarchy's own order."""
+    names = {"SUPER": "Super", "CTRL": "Ctrl", "SHIFT": "Shift", "ALT": "Alt", "COMMA": ",", "PERIOD": ".",
+             "SLASH": "/", "GRAVE": "`", "RETURN": "Enter", "SPACE": "Space", "MINUS": "-", "EQUAL": "=",
+             "BACKSPACE": "Backspace", "ESCAPE": "Esc", "TAB": "Tab", "LEFT": "←", "RIGHT": "→", "UP": "↑", "DOWN": "↓",
+             "SEMICOLON": ";", "APOSTROPHE": "'", "BACKSLASH": "\\", "BRACKETLEFT": "[", "BRACKETRIGHT": "]"}
+    parts = keys.split(" + ")
+    order = ["SUPER", "CTRL", "SHIFT", "ALT"]
+    mods = [p for p in order if p in parts]
+    rest = [p for p in parts if p not in order]
+    return " + ".join(names.get(p, p if len(p) > 1 and not p.isalpha() else p.title() if len(p) > 1 else p) for p in mods + rest)
+
+
+def human_key(keys):
+    """False for switches, mouse buttons and raw keysyms nobody presses on purpose."""
+    return not re.search(r"SWITCH:|MOUSE:|XF86|CODE:", keys)
+
+
+def installed_at(pkg):
+    """When pacman last installed or upgraded pkg, as a unix time (0 if unknown)."""
+    code, stdout, _ = run(["pacman", "-Qi", pkg], timeout=10, env=dict(os.environ, LC_ALL="C"))
+    m = re.search(r"^Install Date\s*:\s*(.+)$", stdout, re.M)
+    if not m:
+        return 0
+    code, out2, _ = run(["date", "-d", m.group(1).strip(), "+%s"], timeout=5)
+    return int(out2.strip()) if code == 0 and out2.strip().isdigit() else 0
 
 
 # ---------------------------------------------------------------------------- pending updates
@@ -456,12 +592,9 @@ def check_plugins(old, new):
     removed_keys = i18n_keys(old) - i18n_keys(new)
     old_fp, new_fp = first_party_sources(old), first_party_sources(new)
 
-    items = []
-    checked = 0
+    items, fine = [], []
     for p in user_plugins():
-        checked += 1
-        label = p["name"] if p["name"] == p["id"] else f'{p["name"]} ({p["id"]})'
-        problems = []
+        problems, gone_strings = [], []
         for path in source_files(p["dir"]):
             text = read_text(path)
             rel = os.path.relpath(path, p["dir"])
@@ -473,12 +606,24 @@ def check_plugins(old, new):
                     if re.search(rf"(?<![\w.]){re.escape(t)}\s*(\{{|\.)", text):
                         problems.append(f"{rel} uses {t}, which {mod} no longer has")
             for key in sorted(set(re.findall(r"I18n\.tn?\(\s*\"([^\"]+)\"", text)) & removed_keys):
-                problems.append(f'{rel} reads Omarchy string "{key}", which is gone (shows the raw key)')
-        sev = "high" if any("removes" in x or "no longer has" in x for x in problems) else "warn"
+                gone_strings.append(f'{rel} reads the Omarchy string "{key}", which is gone')
         if problems:
-            items.append(item(sev, f"{label} will break" if sev == "high" else f"{label} needs a look",
-                              "; ".join(problems[:4]) + (f" (+{len(problems) - 4} more)" if len(problems) > 4 else ""),
-                              "Update the plugin before updating Omarchy, or disable it if it has no fix yet."))
+            items.append(item("high", f"{p['name']} will stop working",
+                              "This plugin uses a part of the Omarchy shell that the update removes. When the shell "
+                              "can't load a plugin it leaves it out, so whatever it adds (an icon, a panel) disappears.",
+                              "Check for a newer version of the plugin first. If there isn't one yet, you can still "
+                              "update: the rest of Omarchy is unaffected, and the plugin comes back once its author "
+                              "fixes it.",
+                              f"omarchy plugin update {p['id']}",
+                              f"{p['id']}: " + "; ".join(problems[:4]) + (f" (+{len(problems) - 4} more)" if len(problems) > 4 else "")))
+        elif gone_strings:
+            items.append(item("warn", f"{p['name']} may show odd labels",
+                              "It uses a few of Omarchy's built-in texts that the update renames, so you may see "
+                              "placeholder words like \"power.chargeCycles\" where a label used to be. It keeps working.",
+                              "Nothing urgent. A plugin update will fix it.", f"omarchy plugin update {p['id']}",
+                              f"{p['id']}: " + "; ".join(gone_strings[:4])))
+        else:
+            fine.append(p["name"])
         src = p["clonedFrom"]
         if src and src in old_fp and src in new_fp:
             changed = []
@@ -488,12 +633,20 @@ def check_plugins(old, new):
                 if of and file_digest(of) != file_digest(nf):
                     changed.append(os.path.basename(nf))
             if changed:
-                items.append(item("warn", f"Your clone of {src} falls behind",
-                                  f"This update changes {', '.join(sorted(changed)[:5])} in the built-in {src}. "
-                                  f"Your clone {p['id']} keeps the old copy, so it misses those fixes.",
-                                  f"Compare with $OMARCHY_PATH after updating, or re-clone with omarchy plugin clone {src}."))
-    headline = f"{checked} checked, none affected" if checked else "No third-party plugins installed"
-    sec = section("plugins", "Your plugins", items, headline)
+                items.append(item("warn", f"Your customized {src} won't get this release's fixes",
+                                  f"{p['name']} is your own copy of Omarchy's built-in {src}. The update improves the "
+                                  "built-in one, but copies are never touched, so yours stays as it is.",
+                                  "Nothing to do if it works for you. To start over from the new version, clone it "
+                                  "again (your copy is replaced).",
+                                  f"omarchy plugin clone {src}",
+                                  f"{p['id']} cloned from {src}; changed upstream: {', '.join(sorted(changed)[:6])}"))
+    if fine:
+        items.append(item("ok", f"Should keep working: {listing(fine)}", "",
+                          "Nothing to do."))
+    sec = section("plugins", "Your plugins", items,
+                  plural(len(fine), "plugin checked, all fine", "plugins checked, all fine") if fine else "No plugins installed",
+                  explain="Plugins add icons, panels and features to the Omarchy shell. Preflight reads each one and "
+                          "checks whether it uses anything this release removes.")
     sec["removedApi"] = sorted(f"{m}.{t}" for m, ts in removed_types.items() for t in ts)[:40]
     return sec
 
@@ -592,35 +745,49 @@ def check_bindings(old, new):
                 continue
             for b in mine_keys.get(keys, []):
                 if b["fn"] in ("o.bind", "hl.bind"):
-                    items.append(item("high", f"{keys} now does two things",
-                                      f'Omarchy adds "{desc or "a default"}" on {keys}, and your {b["file"]} binds it to '
-                                      f'"{b["desc"] or "your own action"}". Hyprland fires both.',
-                                      f'Change your o.bind to o.rebind in ~/.config/hypr/{b["file"]} to keep only yours.'))
+                    k = pretty_keys(keys)
+                    items.append(item("high", f"{k} will do two things at once",
+                                      f'You set {k} to "{b["desc"] or "your own action"}". The update also gives it a new '
+                                      f'meaning, "{desc or "a new default"}", and both will happen when you press it.',
+                                      f'Open ~/.config/hypr/{b["file"]} and change o.bind to o.rebind on the line for '
+                                      f'"{b["raw"]}". That keeps yours and drops the new one.',
+                                      f'omarchy launch editor ~/.config/hypr/{b["file"]}',
+                                      f'{b["file"]}: o.bind("{b["raw"]}") vs new default "{desc}"'))
     for b in mine:
         if b["fn"] == "o.rebind" and b["keys"] in old_b and b["keys"] not in new_b:
-            items.append(item("warn", f"Your rebind of {b['keys']} has nothing to replace",
-                              f"Omarchy no longer binds {b['keys']} by default, so o.rebind in {b['file']} may fail or do nothing.",
-                              "Switch it to o.bind after updating."))
-    untouched = set()
-    for k in old_b:
-        if k not in mine_keys:
-            untouched.add(k)
-    for keys in sorted(untouched):
+            k = pretty_keys(b["keys"])
+            items.append(item("high", f"Your shortcut {k} may stop working",
+                              f"You replaced Omarchy's {k} shortcut with your own. The update removes the original, "
+                              "and o.rebind only replaces shortcuts that exist.",
+                              f'After updating, open ~/.config/hypr/{b["file"]} and change o.rebind to o.bind on that line.',
+                              f'omarchy launch editor ~/.config/hypr/{b["file"]}',
+                              f'{b["file"]}: o.rebind("{b["raw"]}"); default removed'))
+    for keys in sorted(old_b):
+        if keys in mine_keys or not human_key(keys):
+            continue
+        k = pretty_keys(keys)
         if keys in new_b and old_b[keys] and new_b[keys] and old_b[keys] != new_b[keys]:
             if re.sub(r"\W", "", old_b[keys].lower()) == re.sub(r"\W", "", new_b[keys].lower()):
                 continue
-            items.append(item("info", f"{keys} changes", f'"{old_b[keys]}" becomes "{new_b[keys]}".'))
+            items.append(item("warn", f"{k} will do something different",
+                              f'Now: "{old_b[keys]}". After the update: "{new_b[keys]}".', "Nothing to do; just a heads-up."))
         elif keys not in new_b and not defaults_off:
-            items.append(item("info", f"{keys} is no longer bound", f'Was "{old_b[keys] or "a default"}".'))
-    added = [k for k in new_b if k not in old_b and k not in mine_keys]
+            items.append(item("warn", f"{k} will stop working",
+                              f'It does "{old_b[keys] or "something"}" today. The update removes that shortcut.',
+                              "Nothing to do, unless you use it. Then you can add it back yourself in "
+                              "~/.config/hypr/bindings.lua.", "",
+                              f"Removed default: {keys}"))
+    added = sorted(k for k in new_b if k not in old_b and k not in mine_keys and human_key(k))
     if added and not defaults_off:
-        sample = ", ".join(f"{k} ({new_b[k]})" if new_b[k] else k for k in sorted(added)[:6])
-        items.append(item("info", f"{len(added)} new default shortcuts", sample + ("…" if len(added) > 6 else "")))
-    items.sort(key=lambda i: {"high": 0, "warn": 1, "info": 2}[i["severity"]])
-    sec = section("keybindings", "Keybindings", items, "No changes to your shortcuts")
-    if items and all(i["severity"] == "info" for i in items):
-        sec["headline"] = f"{len(items)} shortcut changes, no conflicts with yours"
-    return sec
+        items.append(item("info", plural(len(added), "new shortcut", "new shortcuts"),
+                          "; ".join(f"{pretty_keys(k)}: {new_b[k]}" if new_b[k] else pretty_keys(k) for k in added[:10]),
+                          "Nothing to do. Press Super + K any time to see every shortcut."))
+    items.sort(key=lambda i: {"high": 0, "warn": 1, "info": 2, "ok": 3}[i["severity"]])
+    if not any(i["severity"] in ("high",) for i in items):
+        items.append(item("ok", "None of the shortcuts you set yourself are affected", "", "Nothing to do."))
+    return section("keybindings", "Keyboard shortcuts", items, "Your own shortcuts are unaffected",
+                   explain="Omarchy is driven by keyboard shortcuts (Super is the key with the Windows or ⌘ logo). "
+                           "Preflight compares the new defaults with the ones you set yourself in ~/.config/hypr.")
 
 
 # ---------------------------------------------------------------------------- migrations
@@ -693,12 +860,30 @@ def migration_scope(desc, profile):
     return "yours"
 
 
-NOTABLE_RE = re.compile(r"\b(replace|remove|drop|switch|move|disable|turn off|swap|retire|hide|offer to|"
-                        r"instead of|no longer|stop)\w*", re.I)
+def plain_change(desc):
+    """Omarchy writes changes as instructions ("Replace X with Y as the Z"); say what happens instead."""
+    if desc.startswith("Replace "):
+        parts = re.split(r",\s+and\s+(?=\S+(?: \S+){0,3} with )", desc[len("Replace "):])
+        out = []
+        for part in parts:
+            m = re.match(r"^(.+?) with (.+?)(?: as (?:the|your) (.+))?$", part.strip())
+            if not m:
+                return desc
+            old, new, role = m.groups()
+            new = re.sub(r"^the ", "", new)
+            out.append(f"{new} replaces {old}" + (f" as your {role}" if role else ""))
+        return "; ".join(out)
+    m = re.match(r"^Offer to switch the default browser from (.+?) to (.+)$", desc)
+    if m:
+        return f"You'll be offered a switch of your browser from {m.group(1)} to {m.group(2)} (you can say no)"
+    # "Hide the dock until…" reads like an order to the reader; say who does it.
+    if re.match(r"^(Hide|Move|Remove|Switch|Drop|Add|Turn|Disable|Enable|Put|Draw|Redraw|Start|Name|Open|Match|Show|Stop|Use|Set)\b", desc):
+        return "The update will " + desc[0].lower() + desc[1:]
+    return desc
 
 
 def plugins_calling(packages):
-    """[(plugin id, program)] for user plugins whose code mentions a program from these packages."""
+    """[(plugin name, program)] for user plugins whose code mentions a program from these packages."""
     programs = set()
     for pkg in packages:
         code, stdout, _ = run(["pacman", "-Qlq", pkg], timeout=10)
@@ -707,14 +892,20 @@ def plugins_calling(packages):
                 programs.add(os.path.basename(path))
     hits = []
     for p in user_plugins():
+        if p["id"] == PLUGIN_ID:
+            continue
+        found = None
         for path in source_files(p["dir"], (".qml", ".js", ".py", ".sh")):
             text = read_text(path, 1024 * 1024)
             for prog in sorted(programs):
-                if re.search(rf"[\"'\s/]{re.escape(prog)}[\"'\s]", text):
-                    hits.append((p["id"], prog))
+                # As a command: a quoted argv element ("imv" / "/usr/bin/imv"), or a word that starts a shell command.
+                if re.search(rf"[\"'](?:/usr/bin/)?{re.escape(prog)}[\"']\s*[,\]]|(?:^|[;&|]\s*|\bexec\s+){re.escape(prog)}\s", text, re.M):
+                    found = prog
                     break
-            if hits and hits[-1][0] == p["id"]:
+            if found:
                 break
+        if found:
+            hits.append((p["name"], found))
     return hits
 
 
@@ -729,7 +920,7 @@ def check_migrations(new, profile):
     except OSError:
         files = []
     pending = [f for f in files if f not in done]
-    yours, maybe, other = [], [], 0
+    notice, looks, tuning, tools, other, maybe, skipped = [], [], [], [], [], [], 0
     adds, drops = set(), set()
     for f in pending:
         text = read_text(os.path.join(mdir, f), 256 * 1024)
@@ -737,55 +928,102 @@ def check_migrations(new, profile):
         desc = (m.group(1).replace('\\"', '"') if m else f).strip()
         scope = migration_scope(desc, profile)
         if scope == "other":
-            other += 1
+            skipped += 1
             continue
         for cmd, pk in re.findall(r"omarchy-pkg-(add|drop|remove)\s+([^\n;&|]+)", text):
             names = [x for x in pk.split() if re.match(r"^[a-z0-9][a-z0-9@._+-]*$", x)]
             (adds if cmd == "add" else drops).update(names)
-        sev = "warn" if NOTABLE_RE.search(desc) else "info"
-        (yours if scope == "yours" else maybe).append(item(sev, desc))
-    notable = [i for i in yours if i["severity"] == "warn"]
-    minor = [i for i in yours if i["severity"] == "info"]
-    items = list(notable)
-    if minor:
-        items.append(item("info", f"Plus {len(minor)} smaller changes",
-                          "; ".join(i["title"] for i in minor[:8]) + ("; …" if len(minor) > 8 else "")))
-    if maybe:
-        items.append(item("info", f"{len(maybe)} more depend on parts of your hardware",
-                          "Each checks before it acts: " + "; ".join(i["title"] for i in maybe[:6])))
-    removed_installed = sorted(p for p in drops if installed_version(p))
-    if removed_installed:
-        users = plugins_calling(removed_installed)
-        detail = ("Your plugins call them: " + ", ".join(f"{pid} ({cmd})" for pid, cmd in users[:6]) + "."
-                  if users else "None of your plugins call them, but your own scripts or habits might.")
-        items.insert(0, item("high" if users else "warn", "Removes packages you have: " + ", ".join(removed_installed[:12]),
-                             detail, "Reinstall the package yourself afterwards if you rely on it." if users else ""))
+        if scope == "maybe":
+            maybe.append(desc)
+        elif NOTICE_RE.search(desc):
+            notice.append(desc)
+        elif LOOKS_RE.search(desc):
+            looks.append(desc)
+        elif TOOLS_RE.search(desc):
+            tools.append(desc)
+        elif TUNING_RE.search(desc):
+            tuning.append(desc)
+        else:
+            other.append(desc)
+
+    items = []
+    removed = sorted(p for p in drops if installed_version(p))
+    if removed:
+        desc = package_descriptions(removed)
+        users = plugins_calling(removed)
+        what = "; ".join(f"{p} ({desc.get(p, 'no description').split(' (')[0]})" for p in removed)
+        items.append(item("high" if users else "warn",
+                          f"Removes {plural(len(removed), 'program', 'programs')} you have: {listing(removed)}",
+                          (f"Your plugin {users[0][0]} uses {users[0][1]}, so it will stop working properly. " if users else "")
+                          + "They are: " + what + ". Omarchy's own apps take their place (see below).",
+                          "If you use any of them, reinstall them after updating. Otherwise nothing to do.",
+                          "omarchy pkg add " + " ".join(removed),
+                          "Removed by: " + ", ".join(sorted(set(d for d in notice if any(r in d.lower() for r in removed))))[:400]))
+    for d in notice:
+        items.append(item("warn", plain_change(d), glossary_for(d), "Nothing to do; just a heads-up.", "",
+                          f"Omarchy's description: {d}"))
+    if looks:
+        items.append(item("warn", f"App icons, title bars and launchers look different ({len(looks)})",
+                          "Icons are redrawn in your theme's colors, some apps get new title bars, and the app "
+                          "launcher gains or loses a few entries.", "Nothing to do; just a heads-up.", "", "; ".join(looks)))
+    groups = [
+        (tuning, "Performance, power and boot tuning",
+         "Changes to how memory, power, disks and booting work. You shouldn't notice anything except, hopefully, a "
+         "snappier or longer-lasting machine."),
+        (tools, "Developer tools and AI agents",
+         "Changes to the coding agents and command-line tools Omarchy ships. You'll only notice these if you use them."),
+        (other, "Other small fixes and additions", "Small fixes and new defaults, mostly invisible."),
+        (maybe, "Changes for specific hardware",
+         "These only act if your computer has the matching part (a particular Wi-Fi chip, controller or CPU "
+         "generation); each one checks first."),
+    ]
+    for descs, title, plain in groups:
+        if descs:
+            items.append(item("info", f"{title} ({len(descs)})", plain, "Nothing to do.", "", "; ".join(descs)))
     new_pkgs = sorted(p for p in adds if not installed_version(p))
     if new_pkgs:
-        items.insert(1 if removed_installed else 0,
-                     item("info", f"Installs {len(new_pkgs)} new packages",
-                          ", ".join(new_pkgs[:20]) + ("…" if len(new_pkgs) > 20 else "")))
-    headline = (f"{len(notable)} notable, {len(yours) + len(maybe)} changes in all" if pending else "No migrations to run")
-    if other:
-        items.append(item("ok", f"{other} more are for other hardware and will skip this machine"))
-    sec = section("changes", "What the update does to this machine", items, headline, headline)
-    sec["counts"] = {"pending": len(pending), "yours": len(yours), "maybe": len(maybe), "other": other}
+        desc = package_descriptions(new_pkgs, checkupdates_db())
+        items.append(item("info", f"Installs {plural(len(new_pkgs), 'new program', 'new programs')}",
+                          "Mostly the new Omarchy apps and what they need: " + listing(new_pkgs, 8) + ".",
+                          "Nothing to do.", "",
+                          "; ".join(f"{p}: {desc.get(p, '')}" for p in new_pkgs)))
+    if skipped:
+        items.append(item("ok", (f"{skipped} more are for other computers" if skipped > 1 else "1 more is for another computer")
+                          + " and will skip this one",
+                          "They target specific laptops (Snapdragon, Surface, ASUS, Apple and others).", "Nothing to do."))
+    headline = (plural(len(notice), "change you'll notice", "changes you'll notice") if notice
+                else ("Nothing you'll notice" if pending else "No changes to run"))
+    sec = section("changes", "What changes on this computer", items, headline, headline,
+                  explain="Every Omarchy update runs small scripts that adjust settings and swap apps. These are "
+                          "the ones that apply to this computer, grouped by how much you'll notice them.")
+    sec["counts"] = {"pending": len(pending), "notice": len(notice), "quiet": len(tuning) + len(tools) + len(other),
+                     "maybe": len(maybe), "other": skipped}
     return sec
 
 
 # ---------------------------------------------------------------------------- local edits, defaults
 
 def edited_files():
-    """{path: sha256} for files inside the omarchy packages that differ from what pacman installed."""
+    """{path: sha256} for files inside the omarchy packages that someone changed after installing them.
+    Files Omarchy's own install or update rewrote within minutes of installing are left out: that was
+    Omarchy, not you, and the update rewrites them again anyway."""
     found = {}
     for pkg in OMARCHY_PACKAGES:
         if not installed_version(pkg):
             continue
+        since = installed_at(pkg)
         code, stdout, stderr = run(["pacman", "-Qkk", pkg], timeout=120)
         for line in (stdout + "\n" + stderr).splitlines():
             m = re.match(rf"^(?:warning:\s*)?{re.escape(pkg)}:\s+(/\S+)\s+\((.+)\)", line)
-            if m and any(x in m.group(2) for x in ("SHA256", "Size mismatch")) and os.path.isfile(m.group(1)):
-                found[m.group(1)] = file_digest(m.group(1))
+            if not m or not any(x in m.group(2) for x in ("SHA256", "Size mismatch")) or not os.path.isfile(m.group(1)):
+                continue
+            try:
+                mtime = os.path.getmtime(m.group(1))
+            except OSError:
+                continue
+            if since and since <= mtime <= since + 15 * 60:
+                continue
+            found[m.group(1)] = file_digest(m.group(1))
     return found
 
 
@@ -805,57 +1043,65 @@ def backup_edit(path):
         pass
 
 
-def check_local_edits():
-    """Files you changed inside the omarchy packages; the update puts the packaged copy back."""
-    items, seen = [], set()
-    for pkg in OMARCHY_PACKAGES:
-        if not installed_version(pkg):
-            continue
-        code, stdout, stderr = run(["pacman", "-Qkk", pkg], timeout=120)
-        for line in (stdout + "\n" + stderr).splitlines():
-            m = re.match(rf"^(?:warning:\s*)?{re.escape(pkg)}:\s+(/\S+)\s+\((.+)\)", line)
-            if not m:
-                continue
-            path, why = m.groups()
-            if "Permission denied" in why or "Modification time mismatch" in why and "SHA256" not in why and "Size" not in why:
-                continue
-            if not any(x in why for x in ("SHA256", "Size mismatch", "No such file")):
-                continue
-            if path in seen:
-                continue
-            seen.add(path)
-            missing = "No such file" in why
-            if not missing:
-                backup_edit(path)
-            items.append(item("high" if not missing else "warn",
-                              path.replace(OMARCHY_PATH, "$OMARCHY_PATH"),
-                              "You deleted this packaged file; the update brings it back." if missing else
-                              "You edited this packaged file; the update overwrites it with Omarchy's copy.",
-                              "Preflight saved a copy in ~/.cache/omarchy-preflight/edits and tells you after the update if it was replaced."))
-    return section("patches", "Your edits to Omarchy's own files", items, "No hand edits to overwrite")
+def check_local_edits(new=None):
+    """Files changed inside the omarchy packages; the update puts the packaged copy back."""
+    items = []
+    for path in sorted(edited_files()):
+        backup_edit(path)
+        saved = backup_path(path).replace(HOME, "~")
+        in_new = os.path.join(new, os.path.relpath(path, OMARCHY_PATH)) if new and path.startswith(OMARCHY_PATH + "/") else ""
+        only_install = "/install/" in path or "/migrations/" in path
+        items.append(item("info" if only_install else "warn",
+                          f"A change to one of Omarchy's files will be undone: {os.path.basename(path)}",
+                          "Someone (you, or a script you ran) changed this file after Omarchy installed it. Updates "
+                          "always put Omarchy's own files back, so that change will stop having an effect. "
+                          + ("This file is only used while installing Omarchy, so undoing it won't affect your "
+                             "desktop. " if only_install else "")
+                          + "Preflight has saved a copy of the changed file.",
+                          "Nothing to do if you don't know why it was changed. If you changed it on purpose, redo "
+                          "the change after updating, ideally somewhere updates don't touch (your ~/.config).",
+                          f"diff {saved} {in_new}" if in_new and os.path.exists(in_new) else f"cat {saved}",
+                          f"{path} differs from the omarchy package; copy at {saved}"))
+    return section("patches", "Changes to Omarchy's own files", items, "None found",
+                   explain="Omarchy's own files (in /usr/share/omarchy) are replaced on every update. Your settings "
+                           "in ~/.config are never touched; this only covers changes made to Omarchy itself.")
 
 
 def check_defaults(old, new):
     """Config templates that change upstream for files you have your own copy of."""
-    items = []
+    untouched, edited = [], []
     base_old, base_new = os.path.join(old, "config"), os.path.join(new, "config")
     for dirpath, _, files in os.walk(base_new):
         for f in files:
+            if f.endswith(".sample"):
+                continue
             np = os.path.join(dirpath, f)
             rel = os.path.relpath(np, base_new)
             op = os.path.join(base_old, rel)
             mine = os.path.join(XDG_CONFIG, rel)
-            if not os.path.isfile(mine) or not os.path.isfile(op):
+            if not os.path.isfile(mine) or not os.path.isfile(op) or file_digest(op) == file_digest(np):
                 continue
-            if file_digest(op) == file_digest(np):
-                continue
-            same_as_old = file_digest(mine) == file_digest(op)
-            items.append(item("info", f"~/.config/{rel}",
-                              "Omarchy's template for this file changes. Yours is the old template, untouched, and stays as it is."
-                              if same_as_old else
-                              "Omarchy's template for this file changes. Yours has your own edits and stays as it is, so you won't get the new defaults.",
-                              f"Compare later with: diff ~/.config/{rel} $OMARCHY_PATH/config/{rel}"))
-    return section("defaults", "New defaults you won't get automatically", items, "Your config files match the new defaults")
+            (untouched if file_digest(mine) == file_digest(op) else edited).append(rel)
+    items = []
+    if untouched:
+        items.append(item("info", f"{plural(len(untouched), 'setting file has', 'setting files have')} a newer default you can take",
+                          "You never changed " + ("it" if len(untouched) == 1 else "these") + ", but Omarchy doesn't "
+                          "replace setting files on its own: " + listing(untouched, 8) + ".",
+                          "Nothing to do. If you want Omarchy's new version, refresh it after updating; your current "
+                          "file is backed up first.",
+                          f"omarchy refresh config {untouched[0]}",
+                          "; ".join(f"omarchy refresh config {r}" for r in untouched)))
+    if edited:
+        items.append(item("info", f"{plural(len(edited), 'setting file you changed keeps', 'setting files you changed keep')} your version",
+                          "Omarchy improved its default for " + ("this file" if len(edited) == 1 else "these files")
+                          + ", but yours has your own edits, so it stays exactly as it is: " + listing(edited, 8) + ".",
+                          "Nothing to do. To see what Omarchy changed, compare after updating.",
+                          f"diff ~/.config/{edited[0]} $OMARCHY_PATH/config/{edited[0]}",
+                          "; ".join(f"diff ~/.config/{r} $OMARCHY_PATH/config/{r}" for r in edited)))
+    return section("defaults", "Your settings files", items, "All up to date",
+                   "Nothing changes; newer defaults available" if items else "All up to date",
+                   explain="When you installed Omarchy it copied its settings into ~/.config. Updates never "
+                           "overwrite those, so you keep your changes, and new defaults wait until you ask for them.")
 
 
 # ---------------------------------------------------------------------------- core stack, rollback
@@ -873,25 +1119,43 @@ def version_jump(old, new):
     return "feature" if on[:1] != nn[:1] else "fix"
 
 
-def check_core(rows):
+def check_core(rows, download=None):
     items = []
-    words = {"rebuild": "Rebuilt, same version.", "fix": "A bug-fix release.",
-             "feature": "A feature release: new behavior, and new bugs, are most likely here."}
-    for _, pattern, label in CORE_PACKAGES:
-        matches = [(name, old, new) for name, old, new in rows if re.match(pattern, name)]
+    restart = any(re.match(p, name) for name, _, _ in rows for p in RESTART_PATTERNS)
+    if restart:
+        items.append(item("warn", "Restart after updating",
+                          "The Linux kernel or graphics drivers change, and they only take effect after a restart. "
+                          "omarchy update asks you at the end.",
+                          "Save your work before you start, and restart when it asks."))
+    lines, tech = [], []
+    big = 0
+    for pattern, name, what in COMPONENTS:
+        matches = [(n, o, v) for n, o, v in rows if re.match(pattern, n)]
         if not matches:
             continue
-        name, old, new = matches[0]
-        jumps = [version_jump(o, n) for _, o, n in matches]
+        _, old, new = matches[0]
+        jumps = [version_jump(o, v) for _, o, v in matches]
         jump = "feature" if "feature" in jumps else ("fix" if "fix" in jumps else "rebuild")
-        o, n = upstream_version(old), upstream_version(new)
-        title = f"{label}: {o} → {n}" if o != n else f"{label}: {o}"
-        items.append(item("warn" if jump == "feature" else "info", title, words[jump]))
-    items.sort(key=lambda i: 0 if i["severity"] == "warn" else 1)
-    features = sum(1 for i in items if i["severity"] == "warn")
-    return section("core", "Core system packages", items, "No core packages change",
-                   (f"{features} feature releases among {len(rows)} updates" if features else
-                    f"Only fixes among {len(rows)} updates") if items else f"{len(rows)} package updates, none core")
+        if jump == "rebuild":
+            continue
+        big += jump == "feature"
+        lines.append(f"{name} ({what}){' — a bigger update' if jump == 'feature' else ''}")
+        tech.append(f"{', '.join(n for n, _, _ in matches)} {upstream_version(old)} → {upstream_version(new)}"
+                    f" ({'feature' if jump == 'feature' else 'fix'} release)")
+    if lines:
+        items.append(item("info", f"{plural(len(lines), 'core part', 'core parts')} of the system update"
+                          + (f", {big} with bigger changes" if big else ""),
+                          "; ".join(lines) + ".",
+                          "Nothing to do. If your screen, sound, Wi-Fi or sleep misbehaves afterwards, these are the "
+                          "likely cause, and the snapshot can take you back.", "", "; ".join(tech)))
+    size = ""
+    if download:
+        size = f", {download}"
+    items.append(item("info", f"{plural(len(rows), 'package', 'packages')} update in total{size}",
+                      "Most are apps and libraries getting routine fixes. The download happens at the start of the update.",
+                      "Nothing to do. Plug in your laptop if you can; the update can take a while."))
+    return section("core", "System updates", items, "", f"{len(rows)} packages" + (", restart needed" if restart else ""),
+                   explain="Alongside Omarchy itself, the update brings new versions of the parts the whole system runs on.")
 
 
 def check_rollback():
@@ -902,22 +1166,30 @@ def check_rollback():
         configs = sorted(os.listdir("/etc/snapper/configs"))
     except OSError:
         pass
+    ok = has_snapper and bool(configs)
     if not has_snapper:
-        items.append(item("high", "No snapshots: snapper is not installed",
-                          "If this update breaks your system there is no one-step way back.",
+        items.append(item("high", "There's no way to undo this update",
+                          "Snapshots aren't set up on this computer (the snapper tool isn't installed), so if the "
+                          "update goes wrong there's nothing to go back to.",
                           "Back up anything important before updating."))
     elif not configs:
-        items.append(item("high", "Snapper has no configs, so no snapshot will be taken",
-                          "omarchy update will report the snapshot failed, and there is nothing to roll back to.",
-                          'Set it up with: sudo bash -euo pipefail "$OMARCHY_PATH/install/config/snapper.sh"'))
+        items.append(item("high", "There's no way to undo this update",
+                          "The snapshot tool is installed but not set up, so the update can't save a copy of your "
+                          "system before it starts.",
+                          "Set up snapshots before updating (it takes a few seconds):",
+                          'sudo bash -euo pipefail "$OMARCHY_PATH/install/config/snapper.sh"'))
     else:
         boot = shutil.which("limine-snapper-restore") is not None
-        items.append(item("ok", f"omarchy update takes a snapshot first ({', '.join(configs)})",
-                          "Pick it from the boot menu, or run omarchy snapshot restore, to roll back." if boot else
-                          "Restore it with snapper if needed."))
-    sec = section("rollback", "Rollback", items, "")
-    sec["headline"] = "Snapshot will be taken" if configs and has_snapper else "No way to roll back"
-    sec["severity"] = "ok" if configs and has_snapper else "high"
+        items.append(item("ok", "You can undo this update",
+                          "Omarchy saves a snapshot of your system before it updates. "
+                          + ("If something goes wrong, restart and pick the snapshot from the boot menu, or open "
+                             "Preflight afterwards and choose Restore snapshot." if boot else
+                             "If something goes wrong you can restore it with snapper."),
+                          "Nothing to do.", "", f"snapper configs: {', '.join(configs)}"))
+    sec = section("rollback", "Safety net", items, "")
+    sec["headline"] = "Snapshot taken before updating" if ok else "No way to undo"
+    sec["severity"] = "ok" if ok else "high"
+    sec["explain"] = "What happens if the update goes wrong."
     return sec
 
 
@@ -945,7 +1217,9 @@ def check_release_notes(current, target):
     try:
         releases = github_get(f"repos/{GITHUB_REPO}/releases", {"per_page": 30})
     except (OSError, ValueError, RuntimeError, urllib.error.URLError) as e:
-        return section("notes", "Release highlights", [item("info", "Could not load the release notes", clip(str(e), 120))], "")
+        return section("notes", f"What's new in Omarchy {short_version(target)}",
+                       [item("info", "Couldn't load the release notes", "Check your connection and press Check again.",
+                             "", "", clip(str(e), 120))], "")
     url = f"https://github.com/{GITHUB_REPO}/releases"
     highlights, extra = [], []
     for r in releases if isinstance(releases, list) else []:
@@ -967,8 +1241,9 @@ def check_release_notes(current, target):
             for line in re.findall(r"^- (.+)$", hdr[1], re.M)[:8]:
                 extra.append(item("warn", clip(re.sub(r"\*\*", "", line), 150), hdr[0]))
     items = extra + highlights
-    sec = section("notes", "Release highlights", items, "No notes found",
-                  f"{len(highlights)} highlights" + (f", {len(extra)} upgrade notes" if extra else ""))
+    sec = section("notes", f"What's new in Omarchy {short_version(target)}", items, "No notes found",
+                  plural(len(highlights), "highlight", "highlights") + (f", {len(extra)} upgrade notes" if extra else ""),
+                  explain="In the words of Omarchy's developers. The full notes are one click away (the link at the bottom).")
     sec["url"] = url
     return sec
 
@@ -1001,15 +1276,20 @@ def check_known_issues(target, profile):
                 continue
             seen.add(num)
             reactions = (it.get("reactions") or {}).get("total_count", 0)
-            items.append(item("warn" if reactions + int(it.get("comments") or 0) >= 5 else "info",
-                              f"#{num} {it.get('title', '')}",
-                              f"{it.get('comments', 0)} comments · updated {str(it.get('updated_at', ''))[:10]}",
-                              f"https://github.com/{GITHUB_REPO}/issues/{num}"))
+            d = item("info", f"#{num} {it.get('title', '')}",
+                     f"{it.get('comments', 0)} comments, last active {str(it.get('updated_at', ''))[:10]}. Open it to "
+                     "read the details, or add a comment if it happens to you too.",
+                     f"https://github.com/{GITHUB_REPO}/issues/{num}")
+            items.append(d)
     if errors == len(queries[:4]):
-        items = [item("info", "Could not reach GitHub to look for open issues", "")]
+        items = [item("info", "Couldn't reach GitHub to look for known problems", "Check your connection and press Check again.")]
     hw = clip(family or profile["dmi"], 60)
-    sec = section("issues", "Open issues that may affect you", items[:12], f"Nothing open matching {hw}",
-                  f"{len(items[:12])} open, matching your hardware" if items else f"Nothing open matching {hw}")
+    sec = section("issues", "Known problems on computers like yours", items[:12], f"None reported for {hw}",
+                  f"{len(items[:12])} open reports" if items else f"None reported for {hw}",
+                  explain=f"Open bug reports on Omarchy's GitHub that mention your {hw}"
+                          + (" or your graphics card" if "nvidia" in profile["gpus"] else "")
+                          + ", or regressions in this release. Other people reported them; they may already "
+                          "affect you today and aren't necessarily caused by this update.")
     sec["hardware"] = hw
     return sec
 
@@ -1017,11 +1297,57 @@ def check_known_issues(target, profile):
 # ---------------------------------------------------------------------------- commands
 
 def risk_of(sections):
+    """high: something to do before updating. medium: changes you'll notice. low: nothing to see."""
     high = sum(1 for s in sections for i in s["items"] if i["severity"] == "high")
     warn = sum(1 for s in sections for i in s["items"] if i["severity"] == "warn")
     if high:
         return "high", high, warn
-    return ("medium" if warn >= 3 else "low"), high, warn
+    return ("medium" if warn else "low"), high, warn
+
+
+def download_size(rows):
+    """'2.8 GB to download', not counting packages already in pacman's cache."""
+    db = checkupdates_db()
+    if not rows or not os.path.isdir(db):
+        return ""
+    code, stdout, _ = run(["pacman", "-Sup", "--dbpath", db, "--print-format", "%s %f"], timeout=60)
+    if code != 0:
+        return ""
+    total = 0
+    for line in stdout.splitlines():
+        parts = line.split(" ", 1)
+        if len(parts) == 2 and parts[0].isdigit() and not os.path.exists(os.path.join("/var/cache/pacman/pkg", parts[1])):
+            total += int(parts[0])
+    if total <= 0:
+        return ""
+    return f"{total / 1e9:.1f} GB to download" if total >= 1e9 else f"{max(1, round(total / 1e6))} MB to download"
+
+
+def summarize(report, sections):
+    """The overview: one verdict sentence, what to do first, what you'll notice, and the safety net."""
+    first = [dict(i, section=s.get("title", "")) for s in sections for i in s["items"] if i["severity"] == "high"]
+    order = ("changes", "plugins", "patches", "keybindings", "core")
+    by_id = {s["id"]: s for s in sections}
+    notice = [i.get("title", "") for sid in order for i in by_id.get(sid, {"items": []})["items"] if i["severity"] == "warn"]
+    risk = report.get("risk", "low")
+    if risk == "high":
+        verdict = f"Do {plural(len(first), 'thing', 'things')} before you update."
+    elif risk == "medium":
+        verdict = "Safe to update. A few things will look or work differently afterwards."
+    else:
+        verdict = "Safe to update. Nothing here needs your attention."
+    core = next((s for s in sections if s["id"] == "core"), {"items": []})
+    rollback = next((s for s in sections if s["id"] == "rollback"), None)
+    return {
+        "verdict": verdict,
+        "before": [{"title": i.get("title", ""), "action": i.get("action", ""), "command": i.get("command", ""),
+                    "section": i["section"]} for i in first][:8],
+        "notice": notice[:10],
+        "noticeMore": max(0, len(notice) - 10),
+        "restart": any(i["title"] == "Restart after updating" for i in core["items"]),
+        "download": next((i["title"].split(", ", 1)[1] for i in core["items"] if "update in total, " in i["title"]), ""),
+        "undo": bool(rollback and rollback["severity"] == "ok"),
+    }
 
 
 def cmd_analyze():
@@ -1054,15 +1380,16 @@ def cmd_analyze():
         sections.append(check_plugins(OMARCHY_PATH, new))
         sections.append(check_bindings(OMARCHY_PATH, new))
         sections.append(check_migrations(new, profile))
-        sections.append(check_local_edits())
+        sections.append(check_local_edits(new))
         sections.append(check_defaults(OMARCHY_PATH, new))
-    sections.append(check_core(rows))
+    sections.append(check_core(rows, download_size(rows)))
     if target and not NO_NETWORK:
         sections.append(check_known_issues(target, profile))
         sections.append(check_release_notes(current, target))
     sections.append(check_rollback())
     report["sections"] = sections
     report["risk"], report["blockers"], report["warnings"] = risk_of(sections)
+    report["summary"] = summarize(report, sections)
     report["ok"] = True
     write_json(REPORT_PATH, report)
     return report
@@ -1100,7 +1427,8 @@ def cmd_status(fresh):
 
 
 def take_baseline():
-    plugins = [{"id": p.get("id"), "enabled": bool(p.get("enabled"))} for p in shell_plugin_list() if not p.get("firstParty")]
+    plugins = [{"id": p.get("id"), "name": p.get("name") or p.get("id"), "enabled": bool(p.get("enabled"))}
+               for p in shell_plugin_list() if not p.get("firstParty")]
     edits = edited_files()
     for path in edits:
         backup_edit(path)
@@ -1178,33 +1506,59 @@ def verify_after_update(force=False):
     items = []
     ids = [p["id"] for p in pre.get("plugins", []) if p.get("id")]
     errors = shell_log_errors(ids)
+    fine = []
     for p in pre.get("plugins", []):
         pid = p.get("id")
         if not pid or not p.get("enabled"):
             continue
+        name = p.get("name") or pid
         now_p = listed.get(pid)
         if listed and not now_p:
-            items.append(item("high", f"{pid} is gone", "It was installed before the update."))
+            items.append(item("high", f"{name} is missing",
+                              "This plugin was installed before the update and isn't anymore.",
+                              "Reinstall it the way you first installed it (usually omarchy plugin add with its "
+                              "address on GitHub).", "", f"plugin id {pid}; not in omarchy plugin list"))
         elif now_p and not now_p.get("enabled"):
-            items.append(item("high", f"{pid} was turned off", "It was on before the update."))
+            items.append(item("high", f"{name} was turned off",
+                              "It was on before the update. Omarchy turns a plugin off when it can't load it.",
+                              "Turn it back on. If it turns off again, it needs an update from its author.",
+                              f"omarchy plugin enable {pid}", f"plugin id {pid}"))
         elif pid in errors:
-            items.append(item("high", f"{pid} has errors", errors[pid], "Update the plugin, or disable it until it is fixed."))
+            items.append(item("high", f"{name} has stopped working properly",
+                              "The Omarchy shell reported errors loading this plugin after the update, so some or all "
+                              "of what it adds may be missing.",
+                              "Update the plugin; its author may already have a fix. If that doesn't help, turn it off "
+                              f"(omarchy plugin disable {pid}) until there is one, or restore the snapshot.",
+                              f"omarchy plugin update {pid}", errors[pid]))
+        else:
+            fine.append(name)
     for path, digest in sorted((pre.get("edits") or {}).items()):
         if not os.path.isfile(path) or file_digest(path) == digest:
             continue
         saved = backup_path(path)
         has_copy = os.path.isfile(saved) and file_digest(saved) == digest
-        items.append(item("warn", f"Your edit to {path.replace(OMARCHY_PATH, '$OMARCHY_PATH')} was replaced",
-                          f"The update put Omarchy's copy back. Yours is saved at {saved.replace(HOME, '~')}." if has_copy else
-                          "The update put Omarchy's copy back.",
-                          f"Compare them: diff {saved.replace(HOME, '~')} {path}" if has_copy else ""))
+        items.append(item("warn", f"A change to one of Omarchy's files was undone: {os.path.basename(path)}",
+                          "The update put Omarchy's own version of this file back, as updates always do. "
+                          + ("Preflight kept a copy of the changed version." if has_copy else ""),
+                          "Nothing to do unless you made that change on purpose; then compare the two and redo it.",
+                          f"diff {saved.replace(HOME, '~')} {path}" if has_copy else "",
+                          f"{path}; saved copy {saved}"))
     if not listed:
-        items.append(item("info", "Could not ask the shell which plugins are loaded", "Open Preflight again in a moment."))
+        items.append(item("info", "Couldn't ask the shell which plugins are loaded",
+                          "The shell may still have been starting.", "Open Preflight again in a minute.",
+                          "omarchy-shell shell listPlugins failed"))
+    if fine:
+        items.append(item("ok", f"Still working: {listing(fine)}", "", "Nothing to do."))
     ok = not any(i["severity"] == "high" for i in items)
-    if ok and not any(i["severity"] == "warn" for i in items):
-        items.insert(0, item("ok", "Every plugin you had on is still on and loading cleanly"))
+    try:
+        configs = os.listdir("/etc/snapper/configs")
+    except OSError:
+        configs = []
+    restore_note = ("Your system and apps go back to how they were before the update. "
+                    + ("Your documents and other files in your home folder are not part of the snapshot, so they stay as they are."
+                       if "home" not in configs else "Your home folder has snapshots too; pick only the system one to keep your recent files."))
     result = {"from": pre["version"], "to": now, "at": int(time.time()), "items": items, "ok": ok,
-              "canRestore": (not ok) and snapshot_available(), "dismissed": False, "final": force}
+              "canRestore": (not ok) and snapshot_available(), "restoreNote": restore_note, "dismissed": False, "final": force}
     write_json(VERIFY_PATH, result)
     return result
 
@@ -1224,35 +1578,19 @@ def short_version(v):
 
 
 def risk_message(report):
-    """(headline, body) for a report, naming the most serious finding."""
+    """(headline, body) for the "update is ready" notification: the verdict and the one thing that matters most."""
     target = short_version(report.get("target", ""))
-    by_id = {s.get("id"): s for s in report.get("sections", [])}
-
-    def count(sid, sev="high"):
-        return sum(1 for i in by_id.get(sid, {}).get("items", []) if i.get("severity") == sev)
-
-    parts = []
-    n = sum(1 for i in by_id.get("plugins", {}).get("items", []) if i.get("severity") == "high")
-    if n:
-        parts.append(f"{n} of your plugins will break" if n > 1 else "1 of your plugins will break")
-    n = count("keybindings")
-    if n:
-        parts.append(f"{n} shortcut clashes" if n > 1 else "1 shortcut clash")
-    n = count("patches")
-    if n:
-        parts.append(f"{n} of your edits to Omarchy files will be replaced" if n > 1 else "1 of your edits to Omarchy files will be replaced")
-    if any(i.get("title", "").startswith("Removes packages") and i.get("severity") == "high"
-           for i in by_id.get("changes", {}).get("items", [])):
-        parts.append("it removes a program a plugin uses")
-    if by_id.get("rollback", {}).get("severity") == "high":
-        parts.append("no snapshot will be taken")
-    headline = f"Omarchy {target} is ready"
-    if parts:
-        body = parts[0][0].upper() + parts[0][1:] + (f", and {len(parts) - 1} more" if len(parts) > 1 else "") + "."
-    elif report.get("risk") == "medium":
-        body = f"{report.get('warnings', 0)} changes on this machine worth a look first."
+    summary = report.get("summary") or summarize(report, report.get("sections", []))
+    headline = f"Omarchy {target} is ready to install"
+    # Notifications show about two lines, so: the verdict, a count, and where to click.
+    if summary["before"]:
+        n = len(summary["before"])
+        body = f"Do {plural(n, 'thing', 'things')} first. Click to see what."
+    elif summary["notice"]:
+        n = len(summary["notice"]) + summary.get("noticeMore", 0)
+        body = f"Safe to update. {plural(n, 'thing', 'things')} will look or work differently; click to see."
     else:
-        body = "Nothing on this machine looks likely to break."
+        body = "Safe to update. Nothing on this computer needs your attention."
     return headline, body
 
 
@@ -1299,23 +1637,32 @@ def cmd_post_update():
     if not v:
         print("Preflight: no Omarchy version change to check.")
         return 0
-    print(f"Preflight: checked Omarchy {short_version(v['from'])} → {short_version(v['to'])}")
+    to = short_version(v["to"])
+    print()
+    print(f"Preflight checked your computer after updating to Omarchy {to}:")
     for i in v["items"]:
         mark = {"high": "✗", "warn": "!", "ok": "✓"}.get(i["severity"], "·")
         print(f"  {mark} {i['title']}")
+        if i["severity"] in ("high", "warn") and i.get("action"):
+            print(f"      What to do: {i['action']}")
+        if i["severity"] in ("high", "warn") and i.get("command"):
+            print(f"      {i['command']}")
     if v.get("canRestore"):
-        print("  The snapshot taken before this update can be restored from the Preflight panel or the boot menu.")
+        print("  If you'd rather go back: open Update > Preflight and choose Restore snapshot,")
+        print("  or restart and pick the snapshot from before this update in the boot menu.")
+    print()
     bad = sum(1 for i in v["items"] if i["severity"] == "high")
     replaced = sum(1 for i in v["items"] if i["severity"] == "warn")
     if bad:
-        headline, body, urgency = f"Omarchy {short_version(v['to'])} broke something", \
-            ((f"{bad} problems" if bad > 1 else "A problem") + " with your plugins. Open Preflight to see " + ("them" if bad > 1 else "it") + (" or roll back." if v.get("canRestore") else ".")), "critical"
+        headline, urgency = f"Omarchy {to} is installed, but something needs fixing", "critical"
+        body = (f"{plural(bad, 'problem', 'problems')} after the update. Click to see what to do"
+                + (" or how to go back." if v.get("canRestore") else "."))
     elif replaced:
-        headline, body, urgency = f"Omarchy {short_version(v['to'])} is installed", \
-            (f"It replaced {replaced} of your edited files. Your copies are saved." if replaced > 1 else
-             "It replaced one of your edited files. Your copy is saved."), "normal"
+        headline, urgency = f"Omarchy {to} is installed", "normal"
+        body = "Your plugins all work. The update undid a change to one of Omarchy's own files; Preflight kept a copy."
     else:
-        headline, body, urgency = f"Omarchy {short_version(v['to'])} is installed", "Every plugin you had on still loads.", "low"
+        headline, urgency = f"Omarchy {to} is installed", "low"
+        body = "Everything Preflight checks came through: your plugins all still work."
     run(["omarchy-notification-send", "--app-name", "Preflight", "-g", "\U000F05D5", "-u", urgency, headline, body,
          "--exec"] + SUMMON + ['{"view":"after"}'], timeout=10)
     return 0
@@ -1439,6 +1786,17 @@ def cmd_uninstall():
     return {"ok": True, "hook": uninstall_hook(), "menu": uninstall_menu()}
 
 
+def cmd_set(key, value):
+    """Change one setting in ~/.config/omarchy/preflight.json (the panel's technical-details switch uses this)."""
+    if key not in ("showTechnical", "autoAnalyze", "githubLookups") or value not in ("true", "false"):
+        return {"ok": False, "error": "usage: set showTechnical|autoAnalyze|githubLookups true|false"}
+    cfg = read_json(CONFIG_PATH, {})
+    cfg = cfg if isinstance(cfg, dict) else {}
+    cfg[key] = value == "true"
+    write_json(CONFIG_PATH, cfg)
+    return {"ok": True}
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
     try:
@@ -1452,6 +1810,8 @@ def main(argv):
             out(cmd_begin_update())
         elif cmd == "dismiss-verify":
             out(cmd_dismiss_verify())
+        elif cmd == "set" and len(argv) == 4:
+            out(cmd_set(argv[2], argv[3]))
         elif cmd == "notify":
             out(cmd_notify())
         elif cmd == "install":

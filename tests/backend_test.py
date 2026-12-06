@@ -6,6 +6,7 @@ analysis finds what it should. Needs no network, root, or real update.
 """
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -113,10 +114,13 @@ sec = p.check_plugins(OLD, NEW)
 titles = [i["title"] for i in sec["items"]]
 detail = " ".join(i["detail"] for i in sec["items"])
 check("plugin using a removed Ui type is flagged as breaking",
-      any(t.startswith("Fancy Bar") and "will break" in t for t in titles), titles)
-check("the removed type is named", "ScreenMoveRemap" in detail, detail)
-check("a removed Omarchy string is reported", "power.chargeCycles" in detail, detail)
-check("a plugin using only surviving types is not flagged", not any("Fine" in t for t in titles), titles)
+      any(t == "Fancy Bar will stop working" for t in titles), titles)
+tech = " ".join(i.get("tech", "") for i in sec["items"])
+check("the breaking item says what to do and gives the command",
+      any(i.get("action") and i.get("command") == "omarchy plugin update someone.bar" for i in sec["items"]), sec["items"])
+check("the removed type is named in the technical details", "ScreenMoveRemap" in tech, tech)
+check("the plain explanation has no jargon", "ScreenMoveRemap" not in detail and "qs.Ui" not in detail, detail)
+check("a plugin using only surviving types is listed as fine", "Should keep working: Fine" in titles, titles)
 check("section severity is high", sec["severity"] == "high", sec["severity"])
 check("removed API list is exposed", "qs.Ui.ScreenMoveRemap" in sec["removedApi"], sec["removedApi"])
 
@@ -124,16 +128,17 @@ check("removed API list is exposed", "qs.Ui.ScreenMoveRemap" in sec["removedApi"
 p.user_plugins_orig = p.user_plugins
 p.user_plugins = lambda: [dict(x, clonedFrom="omarchy.bar") if x["id"] == "someone.bar" else x for x in p.user_plugins_orig()]
 sec = p.check_plugins(OLD, NEW)
-check("a clone of a changed built-in is reported", any("clone of omarchy.bar" in i["title"] for i in sec["items"]),
+check("a clone of a changed built-in is reported", any("customized omarchy.bar" in i["title"] for i in sec["items"]),
       [i["title"] for i in sec["items"]])
 p.user_plugins = p.user_plugins_orig
 
 # ---- keybindings -----------------------------------------------------------------
 sec = p.check_bindings(OLD, NEW)
 by_title = {i["title"]: i for i in sec["items"]}
-check("new default on a key you bound is a conflict", "SUPER + K now does two things" in by_title, list(by_title))
-check("conflict tells you how to fix it", "o.rebind" in by_title.get("SUPER + K now does two things", {}).get("action", ""))
-check("rebinding a default that disappears is flagged", any("rebind of SUPER + P" in t for t in by_title), list(by_title))
+check("new default on a key you bound is a conflict", "Super + K will do two things at once" in by_title, list(by_title))
+check("conflict tells you how to fix it", "o.rebind" in by_title.get("Super + K will do two things at once", {}).get("action", ""))
+check("rebinding a default that disappears is flagged", "Your shortcut Super + P may stop working" in by_title, list(by_title))
+check("keys read the way Omarchy writes them", all("SUPER" not in t for t in by_title), list(by_title))
 check("a keycode spelling of the same key is not a removal", not any("GRAVE" in t for t in by_title), list(by_title))
 check("keyboard.key() bindings are read", not any("SLASH" in t for t in by_title), list(by_title))
 check("a default you rebound is not reported as changing", not any(t.startswith("SUPER + M changes") for t in by_title), list(by_title))
@@ -146,10 +151,12 @@ sec = p.check_migrations(NEW, profile)
 titles = [i["title"] for i in sec["items"]]
 check("migrations already run are skipped", sec["counts"]["pending"] == 3, sec["counts"])
 check("other hardware is skipped", sec["counts"]["other"] == 1, sec["counts"])
-check("replacing an app is notable", "Replace imv and mpv with Omaview" in titles, titles)
-check("removed packages you have are listed", any(t.startswith("Removes packages you have: imv") for t in titles), titles)
+check("replacing an app is said plainly", "Omaview replaces imv and mpv" in titles, titles)
+check("removed packages you have are listed", any(t.startswith("Removes 1 program you have: imv") for t in titles), titles)
+check("the reinstall command is offered", any(i.get("command") == "omarchy pkg add imv" for i in sec["items"]), sec["items"])
+check("quiet changes are grouped, not listed one by one", any(t.startswith("Developer tools") for t in titles), titles)
 check("the plugin calling a removed program is named",
-      any("someone.bar" in i["detail"] for i in sec["items"] if i["title"].startswith("Removes")), sec["items"][:2])
+      any("Fancy Bar" in i["detail"] for i in sec["items"] if i["title"].startswith("Removes")), sec["items"][:2])
 
 cases = [
     ("Show the disk unlock prompt on the Lenovo IdeaPad Slim 5x", "other"),
@@ -178,8 +185,12 @@ check("date versions are feature drops", p.version_jump("20260916-1", "20261124-
 # ---- core grouping ---------------------------------------------------------------
 sec = p.check_core([("qt6-base", "6.12.0-3", "6.12.1-1"), ("qt6-declarative", "6.12.0-1", "6.12.1-1"),
                     ("hyprland", "0.56.2-4", "0.57.2-12"), ("bat", "0.26-1", "0.27-1")])
-check("Qt packages are grouped into one line", sum(1 for i in sec["items"] if i["title"].startswith("Qt 6")) == 1, sec["items"])
-check("feature releases sort first", sec["items"][0]["title"].startswith("Hyprland"), sec["items"])
+titles = [i["title"] for i in sec["items"]]
+check("a kernel or Hyprland update says to restart", titles[0] == "Restart after updating", titles)
+core_line = next(i for i in sec["items"] if "core part" in i["title"])
+check("core parts are one plain line, each with what it does", "Hyprland (draws and arranges your windows)" in core_line["detail"], core_line)
+check("Qt's three packages count once", core_line["detail"].count("Qt 6") == 1, core_line["detail"])
+check("versions live in the technical details", "0.56.2 → 0.57.2" in core_line.get("tech", "") and "0.56" not in core_line["detail"], core_line)
 
 # ---- post-update: shell log scan --------------------------------------------------
 runtime = os.path.join(TMP, "run")
@@ -197,11 +208,11 @@ report = {"target": "4.6.0-1", "risk": "high", "warnings": 3, "sections": [
     {"id": "plugins", "items": [{"severity": "high"}, {"severity": "high"}]},
     {"id": "patches", "items": [{"severity": "high"}]}]}
 head, body = p.risk_message(report)
-check("headline names the release", head == "Omarchy 4.6 is ready", head)
-check("body leads with the worst finding", body.startswith("2 of your plugins will break"), body)
-check("body counts the rest", "and 1 more" in body, body)
+check("headline names the release", head == "Omarchy 4.6 is ready to install", head)
+check("body says how many things to do first", body.startswith("Do 3 things first"), body)
+check("body fits a notification (about two lines)", len(body) <= 90, len(body))
 head, body = p.risk_message({"target": "4.6.1-1", "risk": "low", "sections": []})
-check("a safe release says so", "Nothing on this machine" in body and head == "Omarchy 4.6.1 is ready", (head, body))
+check("a safe release says so", body.startswith("Safe to update") and head == "Omarchy 4.6.1 is ready to install", (head, body))
 
 # ---- before/after snapshot -----------------------------------------------------------
 os.makedirs(p.CACHE_DIR, exist_ok=True)
@@ -220,9 +231,10 @@ check("the before snapshot survives until the update is checked",
       p.read_json(p.PRE_UPDATE_PATH)["version"] == "4.5.0-3")
 v = p.verify_after_update(force=True)
 titles = [i["title"] for i in v["items"]]
-check("a plugin missing after the update is flagged", "someone.gone is gone" in titles, titles)
-check("a replaced edit is flagged", any("was replaced" in t for t in titles), titles)
-check("the saved copy is named", any("saved at" in i["detail"] for i in v["items"]), v["items"])
+check("a plugin missing after the update is flagged", "someone.gone is missing" in titles, titles)
+check("a replaced edit is flagged", any("was undone" in t for t in titles), titles)
+check("the saved copy can be compared", any(i.get("command", "").startswith("diff ") for i in v["items"]), v["items"])
+check("plugins that survived are named", "Still working: someone.fine" in titles, titles)
 check("the hook's check is final", v["final"] is True)
 p.refresh_baseline()
 check("after the final check the snapshot moves to the new version",
@@ -248,6 +260,18 @@ p.MENU_PATH = os.path.join(TMP, "menu-check.jsonc")
 write(p.MENU_PATH, original)
 p.cmd_install()
 print("MENU_FILE_FOR_NODE " + p.MENU_PATH)
+
+# ---- "don't make users guess": every finding says what to do -----------------------
+p.installed_version = lambda pkg: {"evince": "48-1", "imv": "5-1"}.get(pkg, "")
+all_sections = [p.check_plugins(OLD, NEW), p.check_bindings(OLD, NEW), p.check_migrations(NEW, profile),
+                p.check_core([("hyprland", "0.56.2-4", "0.57.2-12")]), p.check_rollback()]
+for sec in all_sections:
+    check(f"section '{sec['title']}' explains what it checks", len(sec.get("explain", "")) > 20, sec.get("explain"))
+    for it in sec["items"]:
+        if it["severity"] in ("high", "warn", "ok") and not it["title"].startswith("…"):
+            check(f"'{it['title'][:50]}' says what to do", bool(it.get("action")), it)
+        check(f"'{it['title'][:50]}' keeps paths and raw names out of the title",
+              not re.search(r"\$OMARCHY_PATH|/usr/share|qs\.\w+|SUPER \+", it["title"]), it["title"])
 
 # ---- output hygiene --------------------------------------------------------------
 long = p.clip("x" * 1000)

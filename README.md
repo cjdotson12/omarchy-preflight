@@ -2,30 +2,41 @@
 
 ![The Preflight report for the 4.5 → 4.6 update on a ThinkPad](preview.png)
 
-**Know what an Omarchy update will break on your machine before you run it.**
+**Know what an Omarchy update will change on your computer, and whether it's safe, before you run it.**
 
-When a new Omarchy release is waiting, Preflight downloads it in the background, compares it with this machine, and
-sends you one notification: *"Omarchy 4.6 is ready: 2 of your plugins will break."* Click it, or open **Update →
-Preflight** in the Omarchy menu, for the full report:
+When a new Omarchy release is waiting, Preflight downloads it in the background, compares it with this computer, and
+sends you one notification: *"Omarchy 4.6 is ready to install. Safe to update. 12 things will look or work
+differently; click to see."* Click it, or open **Update → Preflight** in the Omarchy menu.
 
-- **Plugins that will break.** It finds any shell API a plugin uses that the release removes (4.6 dropped
-  `ScreenMoveRemap`, for example) and any Omarchy strings it reads that are gone. Clones of built-in plugins that will
-  fall behind are flagged too.
-- **Shortcut clashes.** It flags a new default that lands on a key you bound yourself (Hyprland fires both), a
-  `o.rebind` whose target is gone, and defaults that change.
-- **What the update does to this machine.** You see the migrations that will run here, with the ones for other
-  hardware filtered out, the apps it replaces, the packages it removes or installs, and which of your plugins call a
-  removed program.
-- **Your edits that get overwritten.** If you patched a file inside `/usr/share/omarchy`, the update silently puts the
-  original back. Preflight finds those edits and **keeps a copy of each one**.
-- **New defaults you won't get, core packages** (the kernel, Hyprland, Mesa, Qt: feature releases or plain fixes),
-  **open issues** on GitHub for your laptop model and GPU, the **release highlights**, and whether a **snapshot** will
-  be taken.
+The report opens on an **Overview** that answers the three questions everyone has, in plain words:
+- **Is it safe?** A one-line verdict, plus the facts: how much it downloads, whether you'll need to restart, and
+  whether you can undo it.
+- **What do I need to do first?** A numbered list, often empty. Each entry has a command you can copy.
+- **What will be different afterwards?** For example: *Files replaces Nautilus as your file manager*, *Omaview
+  replaces imv and mpv*, a shortcut that goes away.
+
+Every topic on the left then goes deeper. Each one starts with a sentence saying what it checks, and each finding
+says what it means and **what to do**, even when the answer is "nothing". Press **T** (or *Show technical details*)
+to add file paths, versions, package names and Omarchy's exact change notes under each finding.
+
+What it checks:
+- **Your plugins.** Does any use a part of the Omarchy shell this release removes? (4.6 dropped `ScreenMoveRemap`.)
+- **Keyboard shortcuts.** Does a new default land on a key you set yourself? Does a shortcut you use go away?
+- **What changes on this computer.** The scripts the update runs here, with ones for other hardware filtered out:
+  apps it replaces, programs it removes (with the command to get them back), and quieter tuning grouped and
+  summarized.
+- **Changes to Omarchy's own files.** If something changed a file in `/usr/share/omarchy`, the update undoes it.
+  Preflight keeps a copy. Files that Omarchy's own installer rewrote are ignored, so you're not warned about a
+  change you never made.
+- **Your settings files.** Which of your `~/.config` files have newer defaults you can take
+  (`omarchy refresh config …`), and which keep your edits.
+- **System updates** (kernel, Hyprland, graphics drivers, each with one line on what it does), **known problems**
+  reported on GitHub for your computer model, **what's new**, and the **safety net** (the snapshot).
 
 **After every update**, however you started it (the ⟳ icon, the menu, or a terminal), Preflight checks that every
 plugin you had on is still on and loading without errors, and that your edited files survived. It prints the result in
-the update terminal, sends a notification, and if something broke, offers to restore the snapshot Omarchy took before
-the update.
+the update terminal, sends a notification, and if something broke, says what to do about it and offers to restore the snapshot Omarchy
+took before the update.
 
 ```
 omarchy plugin add https://github.com/cjdotson12/omarchy-preflight.git --enable
@@ -63,9 +74,14 @@ o.bind("SUPER + ALT + U", "Preflight", "omarchy-shell shell summon io.github.cjd
 ```
 
 ## In the report
+The icons mean the same everywhere: a red circle means do this before you update, a triangle means you'll notice
+this afterwards, an ⓘ means good to know with nothing to do, and a ✓ means checked and fine. The Overview shows this
+key too.
+
 | Key | Action |
 | --- | --- |
-| ↑ ↓ / j k | Move between sections |
+| ↑ ↓ / j k | Move between Overview and the topics |
+| T | Show or hide technical details (remembered) |
 | PgUp / PgDn | Scroll the details |
 | Tab | Switch between the next update and the last one (after an update) |
 | R | Check again |
@@ -78,13 +94,14 @@ last update), `omarchy-shell preflight refresh`, `omarchy-shell preflight analyz
 ## Settings
 Optional, in `~/.config/omarchy/preflight.json`:
 ```json
-{"checkHours": 6, "autoAnalyze": true, "githubLookups": true}
+{"checkHours": 6, "autoAnalyze": true, "githubLookups": true, "showTechnical": false}
 ```
 | Setting | Default | |
 | --- | --- | --- |
 | `checkHours` | 6 | How often to look for updates (`checkupdates`, which needs no root) |
 | `autoAnalyze` | true | Download the pending `omarchy` and `omarchy-settings` packages (about 20 MB) and build the report as soon as a release appears |
 | `githubLookups` | true | Fetch release notes and open issues from GitHub. Set to false to use only your own pacman mirror |
+| `showTechnical` | false | Start with technical details showing. The panel's T key changes it |
 
 ## What it reads, writes and sends
 - **Downloads** the pending `omarchy` and `omarchy-settings` packages from **your own configured pacman mirror**, or

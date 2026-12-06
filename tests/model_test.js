@@ -78,6 +78,20 @@ if (menuFile && fs.existsSync(menuModel)) {
   console.log("SKIP menu parser check (run via tests/run.sh on an Omarchy machine)")
 }
 
+// ---- overview and plain-language fields --------------------------------------------------
+const full = M.parseReport({ ok: true, risk: "medium", summary: { verdict: "Safe to update.", before: [{ title: "x", action: "do y", command: "omarchy pkg add z" }],
+  notice: ["a", "b"], noticeMore: 3, restart: true, download: "3.0 GB to download", undo: true },
+  sections: [{ id: "changes", title: "T", explain: "What this checks", items: [{ severity: "warn", title: "t", action: "Nothing to do.", command: "omarchy pkg add evince", tech: "raw" }] }] })
+check("summary parses", full.summary.verdict === "Safe to update." && full.summary.before[0].command === "omarchy pkg add z")
+check("summary facts parse", full.summary.restart && full.summary.undo && full.summary.download === "3.0 GB to download")
+check("section explanation parses", full.sections[0].explain === "What this checks")
+check("commands and technical details parse", full.sections[0].items[0].command === "omarchy pkg add evince" && full.sections[0].items[0].tech === "raw")
+check("a missing summary is empty, not broken", M.parseReport({ ok: true, sections: [] }).summary.before.length === 0)
+check("the risk label says what to do", M.riskLabel("high") === "Do something first" && M.riskLabel("low") === "Safe to update")
+check("every icon has a meaning", M.LEGEND.length === 4)
+check("technical details are off by default", M.parseStatus({ ok: true }).config.showTechnical === false)
+check("technical details setting is read", M.parseStatus({ ok: true, config: { showTechnical: true } }).config.showTechnical === true)
+
 // ---- text ----------------------------------------------------------------------------
 check("short version", M.shortVersion("1:4.6.0-1") === "4.6.0", M.shortVersion("1:4.6.0-1"))
 check("rc version", M.shortVersion("4.6.0rc3-1") === "4.6.0 RC3", M.shortVersion("4.6.0rc3-1"))
