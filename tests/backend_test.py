@@ -188,8 +188,10 @@ sec = p.check_core([("qt6-base", "6.12.0-3", "6.12.1-1"), ("qt6-declarative", "6
 titles = [i["title"] for i in sec["items"]]
 check("a kernel or Hyprland update says to restart", titles[0] == "Restart after updating", titles)
 core_line = next(i for i in sec["items"] if "core part" in i["title"])
-check("core parts are one plain line, each with what it does", "Hyprland (draws and arranges your windows)" in core_line["detail"], core_line)
-check("Qt's three packages count once", core_line["detail"].count("Qt 6") == 1, core_line["detail"])
+core_rows = core_line["visual"]["rows"]
+check("core parts are a table, each with what it does",
+      {"name": "Hyprland", "note": "draws and arranges your windows", "tag": "bigger update"} in core_rows, core_rows)
+check("Qt's three packages count once", [r["name"] for r in core_rows].count("Qt 6") == 1, core_rows)
 check("versions live in the technical details", "0.56.2 → 0.57.2" in core_line.get("tech", "") and "0.56" not in core_line["detail"], core_line)
 
 # ---- post-update: shell log scan --------------------------------------------------

@@ -92,6 +92,23 @@ check("every icon has a meaning", M.LEGEND.length === 4)
 check("technical details are off by default", M.parseStatus({ ok: true }).config.showTechnical === false)
 check("technical details setting is read", M.parseStatus({ ok: true, config: { showTechnical: true } }).config.showTechnical === true)
 
+// ---- visuals ---------------------------------------------------------------------------
+const vis = M.parseReport({ ok: true, summary: { notice: ["plain", { text: "Files replaces Nautilus", visual: { kind: "swap", swaps: [{ from: ["Nautilus"], to: "Files", role: "file manager" }] } }] },
+  sections: [{ id: "k", items: [{ title: "x", meta: "8 comments", visual: { kind: "rows", rows: [{ keys: "Super + P", note: "Pseudo", tag: "removed" }] } },
+                                 { title: "y", visual: { kind: "chips", items: ["a", "b"], more: 3 } },
+                                 { title: "z", visual: { kind: "evil", items: ["<b>"] } }] }] })
+check("old plain-string notices still parse", vis.summary.notice[0].text === "plain" && vis.summary.notice[0].visual === null)
+check("a swap parses", vis.summary.notice[1].visual.swaps[0].to === "Files")
+check("a key table parses", vis.sections[0].items[0].visual.rows[0].keys === "Super + P")
+check("meta parses", vis.sections[0].items[0].meta === "8 comments")
+check("chips keep their overflow count", vis.sections[0].items[1].visual.more === 3)
+check("unknown visual kinds are dropped", vis.sections[0].items[2].visual === null)
+check("key caps split on plus", JSON.stringify(M.keyCaps("Super + Ctrl + Alt + ,")) === '["Super","Ctrl","Alt",","]')
+check("nothing-to-do is not an action", !M.needsAction({ action: "Nothing to do; just a heads-up." }) && M.needsAction({ action: "Reinstall it." }))
+check("the rest of a nothing-to-do answer is kept", M.actionRest({ action: "Nothing to do. Plug in your laptop." }) === "Plug in your laptop.")
+check("a heads-up has nothing left over", M.actionRest({ action: "Nothing to do; just a heads-up." }) === "")
+check("sizes split into value and label", M.splitFact("3.0 GB to download").value === "3.0 GB")
+
 // ---- text ----------------------------------------------------------------------------
 check("short version", M.shortVersion("1:4.6.0-1") === "4.6.0", M.shortVersion("1:4.6.0-1"))
 check("rc version", M.shortVersion("4.6.0rc3-1") === "4.6.0 RC3", M.shortVersion("4.6.0rc3-1"))

@@ -75,8 +75,13 @@ o.bind("SUPER + ALT + U", "Preflight", "omarchy-shell shell summon io.github.cjd
 
 ## In the report
 The icons mean the same everywhere: a red circle means do this before you update, a triangle means you'll notice
-this afterwards, an ⓘ means good to know with nothing to do, and a ✓ means checked and fine. The Overview shows this
-key too.
+this afterwards, an ⓘ means good to know, and a ✓ means checked and fine. The topic list is grouped under those
+same names, so the key is always on screen.
+
+Findings are drawn, not just written: app swaps as *Nautilus → Files*, shortcuts as key caps, and programs, settings
+files and system parts as chips or a small table. Anything that asks something of you stays open with a **What to
+do** box. The rest says *Nothing to do* and folds its explanation away; click it to open, or press **T** to open
+everything along with the technical details.
 
 | Key | Action |
 | --- | --- |

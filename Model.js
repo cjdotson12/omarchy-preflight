@@ -41,6 +41,66 @@ function safeUrl(u) {
   return ""
 }
 
+// The structured part of a finding, drawn instead of prose: before → after swaps, chips, or a small table.
+function parseVisual(raw) {
+  if (!raw || typeof raw !== "object") return null
+  var more = Math.max(0, Math.floor(num(raw.more)))
+  if (raw.kind === "swap" && Array.isArray(raw.swaps)) {
+    var swaps = []
+    for (var i = 0; i < Math.min(raw.swaps.length, 4); i++) {
+      var w = raw.swaps[i]
+      if (!w || typeof w !== "object") continue
+      var from = []
+      var fsrc = Array.isArray(w.from) ? w.from.slice(0, 4) : []
+      for (var j = 0; j < fsrc.length; j++) from.push(str(fsrc[j], 40))
+      swaps.push({ from: from, to: str(w.to, 40), role: str(w.role, 60) })
+    }
+    return swaps.length ? { kind: "swap", swaps: swaps, items: [], rows: [], more: 0 } : null
+  }
+  if (raw.kind === "chips" && Array.isArray(raw.items)) {
+    var items = []
+    for (var k = 0; k < Math.min(raw.items.length, 24); k++) items.push(str(raw.items[k], 40))
+    return { kind: "chips", swaps: [], items: items, rows: [], more: more }
+  }
+  if (raw.kind === "rows" && Array.isArray(raw.rows)) {
+    var rows = []
+    for (var r = 0; r < Math.min(raw.rows.length, 16); r++) {
+      var x = raw.rows[r]
+      if (!x || typeof x !== "object") continue
+      rows.push({ name: str(x.name, 40), keys: str(x.keys, 40), note: str(x.note, 120), tag: str(x.tag, 30) })
+    }
+    return { kind: "rows", swaps: [], items: [], rows: rows, more: more }
+  }
+  return null
+}
+
+// "Super + Ctrl + X" -> ["Super", "Ctrl", "X"]; "Super + Ctrl + Alt + ," keeps the comma.
+function keyCaps(combo) {
+  return str(combo, 60).split(" + ").filter(function(k) { return k !== "" })
+}
+
+// Whether a finding asks something of you. "Nothing to do…" answers are shown as a quiet tag instead.
+function needsAction(item) {
+  return !!item && item.action !== "" && !/^nothing to do/i.test(item.action)
+}
+
+// What's left of a "Nothing to do. …" answer once the tag says the first part.
+function actionRest(item) {
+  if (!item) return ""
+  return item.action.replace(/^nothing to do[.;,]?\s*(just a heads-up\.?)?\s*/i, "")
+}
+
+// "3.0 GB to download" -> { value: "3.0 GB", label: "to download" }
+function splitFact(text) {
+  var m = /^([\d.,]+\s*[KMGT]?B)\s+(.*)$/.exec(str(text, 40))
+  return m ? { value: m[1], label: m[2] } : { value: str(text, 40), label: "" }
+}
+
+// Group label for the topic list; worst first, so groups appear in this order.
+function groupLabel(sev) {
+  return sev === "high" ? "Do first" : (sev === "warn" ? "You'll notice" : (sev === "info" ? "Good to know" : "All fine"))
+}
+
 function parseItem(raw) {
   if (!raw || typeof raw !== "object") return null
   var action = str(raw.action, 300)
@@ -52,6 +112,8 @@ function parseItem(raw) {
     action: url ? "" : action,
     command: str(raw.command, 300),
     tech: str(raw.tech, 900),
+    meta: str(raw.meta, 80),
+    visual: parseVisual(raw.visual),
     url: url
   }
 }
@@ -110,7 +172,11 @@ function parseSummary(raw) {
   }
   var notice = []
   var nsrc = Array.isArray(s.notice) ? s.notice.slice(0, 10) : []
-  for (var j = 0; j < nsrc.length; j++) notice.push(str(nsrc[j], 160))
+  for (var j = 0; j < nsrc.length; j++) {
+    var n = nsrc[j]
+    if (n && typeof n === "object") notice.push({ text: str(n.text, 160), visual: parseVisual(n.visual) })
+    else notice.push({ text: str(n, 160), visual: null })
+  }
   return {
     verdict: str(s.verdict, 200),
     before: before,
@@ -206,10 +272,10 @@ function riskLabel(risk) {
 
 // What each icon means, shown on the overview so nobody has to guess.
 var LEGEND = [
-  { severity: "high", label: "Do this before you update" },
-  { severity: "warn", label: "You'll notice this afterwards" },
-  { severity: "info", label: "Good to know, nothing to do" },
-  { severity: "ok", label: "Checked and fine" }
+  { severity: "high", label: "Do first" },
+  { severity: "warn", label: "You'll notice" },
+  { severity: "info", label: "Good to know" },
+  { severity: "ok", label: "Fine" }
 ]
 
 function ago(unixSeconds, nowMs) {
@@ -232,5 +298,6 @@ function orderedSections(sections) {
 if (typeof module !== "undefined") {
   module.exports = { str: str, lastJson: lastJson, safeUrl: safeUrl, parseReport: parseReport, parseStatus: parseStatus,
                      shortVersion: shortVersion, ago: ago, parseConfig: parseConfig, initialView: initialView,
-                     orderedSections: orderedSections, riskLabel: riskLabel, parseSummary: parseSummary, LEGEND: LEGEND, severityRank: severityRank }
+                     orderedSections: orderedSections, riskLabel: riskLabel, parseVisual: parseVisual, keyCaps: keyCaps,
+                     needsAction: needsAction, actionRest: actionRest, splitFact: splitFact, groupLabel: groupLabel, parseSummary: parseSummary, LEGEND: LEGEND, severityRank: severityRank }
 }
