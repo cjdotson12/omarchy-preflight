@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Backend tests on synthetic Omarchy trees: python3 tests/backend_test.py
+
+Builds an "installed" and a "next release" tree plus a fake ~/.config, then checks that each
+analysis finds what it should. Needs no network, root, or real update.
+"""
+import json
+import os
+import sys
+import tempfile
+
+TMP = tempfile.mkdtemp(prefix="preflight-test-")
+OLD = os.path.join(TMP, "old", "usr", "share", "omarchy")
+NEW = os.path.join(TMP, "new", "usr", "share", "omarchy")
+PLUGINS = os.path.join(TMP, "config", "omarchy", "plugins")
+HYPR = os.path.join(TMP, "config", "hypr")
+STATE = os.path.join(TMP, "state", "migrations")
+
+os.environ.update({
+    "PREFLIGHT_OMARCHY_PATH": OLD, "PREFLIGHT_CACHE_DIR": os.path.join(TMP, "cache"),
+    "PREFLIGHT_PLUGINS_DIR": PLUGINS, "PREFLIGHT_HYPR_DIR": HYPR, "PREFLIGHT_MIGRATION_STATE": STATE,
+    "PREFLIGHT_NO_GITHUB": "1", "XDG_CONFIG_HOME": os.path.join(TMP, "config"),
+})
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
+import preflight as p  # noqa: E402
+
+# Keep the test away from the real shell and pacman.
+p.shell_plugin_list = lambda: []
+p.installed_version = lambda pkg: {"evince": "48-1", "imv": "5-1"}.get(pkg, "")
+
+fails = 0
+
+
+def check(name, cond, extra=""):
+    global fails
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  " + str(extra)[:300]))
+    fails += 0 if cond else 1
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+# ---- installed (old) and next (new) trees ---------------------------------------
+UI_OLD = "module qs.Ui\n\nPanel 1.0 Panel.qml\nScreenMoveRemap 1.0 ScreenMoveRemap.qml\nBarIconButton 1.0 BarIconButton.qml\n"
+UI_NEW = "module qs.Ui\n\nPanel 1.0 Panel.qml\nBarIconButton 1.0 BarIconButton.qml\nWheelScroll 1.0 WheelScroll.qml\n"
+COMMONS = "module qs.Commons\nsingleton Style 1.0 Style.qml\nsingleton I18n 1.0 I18n.qml\n"
+for root, ui in ((OLD, UI_OLD), (NEW, UI_NEW)):
+    write(os.path.join(root, "shell", "Ui", "qmldir"), ui)
+    write(os.path.join(root, "shell", "Commons", "qmldir"), COMMONS)
+write(os.path.join(OLD, "default", "i18n", "en", "shell.json"), json.dumps({"power.chargeCycles": "Cycles", "bar.clock": "Clock"}))
+write(os.path.join(NEW, "default", "i18n", "en", "shell.json"), json.dumps({"bar.clock": "Clock"}))
+
+write(os.path.join(OLD, "default", "hypr", "bindings", "tiling.lua"), '''
+o.bind("SUPER + P", "Pseudo window", hl.dsp.window.pseudo())
+o.bind("SUPER + GRAVE", "Toggle Quake console", x)
+o.bind("SUPER + M", "Music", "spotify")
+local slash = keyboard.key("SLASH")
+o.bind("SUPER + " .. slash, "Monitor scaling up", "x")
+''')
+write(os.path.join(NEW, "default", "hypr", "bindings", "tiling.lua"), '''
+-- SUPER + GRAVE is written as a keycode now; it is the same key.
+o.bind("SUPER + code:49", "Toggle Quake console", x)
+o.bind("SUPER + M", "Minimize to dock", "x")
+o.bind("SUPER + K", "Keyboard help", "x")
+o.bind("SUPER + " .. keyboard.key("SLASH"), "Monitor scaling up", "x")
+for i = 1, 9 do o.bind("SUPER + " .. i, "Workspace " .. i, f(i)) end
+''')
+
+# Built-in bar plugin whose source changes between releases (for the clone check).
+for root, body in ((OLD, "// v1\n"), (NEW, "// v2\n")):
+    d = os.path.join(root, "shell", "plugins", "bar")
+    write(os.path.join(d, "manifest.json"), json.dumps({"id": "omarchy.bar", "entryPoints": {"bar": "Bar.qml"}}))
+    write(os.path.join(d, "Bar.qml"), body)
+
+write(os.path.join(NEW, "migrations", "100.sh"), 'echo "Replace imv and mpv with Omaview"\nomarchy-pkg-add omaview\nomarchy-pkg-drop imv mpv-mpris\n')
+write(os.path.join(NEW, "migrations", "101.sh"), 'echo "Give the ASUS Zenbook A16 (UX3607OA) working speakers"\n')
+write(os.path.join(NEW, "migrations", "102.sh"), 'echo "Install CMake for building Omarchy-style apps"\n')
+write(os.path.join(NEW, "migrations", "099.sh"), 'echo "Already ran"\n')
+os.makedirs(STATE, exist_ok=True)
+open(os.path.join(STATE, "099.sh"), "w").close()
+
+# ---- the user's side -------------------------------------------------------------
+broken = os.path.join(PLUGINS, "someone.bar")
+write(os.path.join(broken, "manifest.json"), json.dumps({"id": "someone.bar", "name": "Fancy Bar"}))
+write(os.path.join(broken, "Bar.qml"), '''import QtQuick
+import qs.Commons
+import qs.Ui
+Item {
+  ScreenMoveRemap { id: remap }
+  Text { text: Commons.I18n.t("power.chargeCycles") }
+  // A label that merely mentions ScreenMoveRemap in a comment must not count twice.
+}
+''')
+write(os.path.join(broken, "launch.sh"), "#!/bin/sh\nexec imv \"$1\"\n")
+fine = os.path.join(PLUGINS, "someone.fine")
+write(os.path.join(fine, "manifest.json"), json.dumps({"id": "someone.fine", "name": "Fine"}))
+write(os.path.join(fine, "Panel.qml"), "import QtQuick\nimport qs.Ui\nPanel { BarIconButton {} }\n")
+# A Qt type with a similar name must not be mistaken for the removed one.
+write(os.path.join(fine, "Other.qml"), "import QtQuick\nItem { property var x: MyScreenMoveRemap {} }\n")
+
+write(os.path.join(HYPR, "bindings.lua"), '''
+-- o.bind("SUPER + Q", "commented out", "x")
+o.bind("SUPER + K", "Kill window", "hyprctl kill")
+o.rebind("SUPER + P", "Pinned", "x")
+o.rebind("SUPER + M", "Music player", "cliamp")
+''')
+
+# ---- plugins ---------------------------------------------------------------------
+sec = p.check_plugins(OLD, NEW)
+titles = [i["title"] for i in sec["items"]]
+detail = " ".join(i["detail"] for i in sec["items"])
+check("plugin using a removed Ui type is flagged as breaking",
+      any(t.startswith("Fancy Bar") and "will break" in t for t in titles), titles)
+check("the removed type is named", "ScreenMoveRemap" in detail, detail)
+check("a removed Omarchy string is reported", "power.chargeCycles" in detail, detail)
+check("a plugin using only surviving types is not flagged", not any("Fine" in t for t in titles), titles)
+check("section severity is high", sec["severity"] == "high", sec["severity"])
+check("removed API list is exposed", "qs.Ui.ScreenMoveRemap" in sec["removedApi"], sec["removedApi"])
+
+# ---- clone drift -----------------------------------------------------------------
+p.user_plugins_orig = p.user_plugins
+p.user_plugins = lambda: [dict(x, clonedFrom="omarchy.bar") if x["id"] == "someone.bar" else x for x in p.user_plugins_orig()]
+sec = p.check_plugins(OLD, NEW)
+check("a clone of a changed built-in is reported", any("clone of omarchy.bar" in i["title"] for i in sec["items"]),
+      [i["title"] for i in sec["items"]])
+p.user_plugins = p.user_plugins_orig
+
+# ---- keybindings -----------------------------------------------------------------
+sec = p.check_bindings(OLD, NEW)
+by_title = {i["title"]: i for i in sec["items"]}
+check("new default on a key you bound is a conflict", "SUPER + K now does two things" in by_title, list(by_title))
+check("conflict tells you how to fix it", "o.rebind" in by_title.get("SUPER + K now does two things", {}).get("action", ""))
+check("rebinding a default that disappears is flagged", any("rebind of SUPER + P" in t for t in by_title), list(by_title))
+check("a keycode spelling of the same key is not a removal", not any("GRAVE" in t for t in by_title), list(by_title))
+check("keyboard.key() bindings are read", not any("SLASH" in t for t in by_title), list(by_title))
+check("a default you rebound is not reported as changing", not any(t.startswith("SUPER + M changes") for t in by_title), list(by_title))
+check("commented-out bindings are ignored", not any("SUPER + Q" in t for t in by_title), list(by_title))
+
+# ---- migrations ------------------------------------------------------------------
+profile = {"dmi": "LENOVO ThinkPad X1 Carbon 7th", "gpus": ["intel"], "cpu": "Intel i7", "arch": "x86_64",
+           "words": "lenovo 20qd thinkpad x1 carbon 7th intel x86_64", "memGiB": 16}
+sec = p.check_migrations(NEW, profile)
+titles = [i["title"] for i in sec["items"]]
+check("migrations already run are skipped", sec["counts"]["pending"] == 3, sec["counts"])
+check("other hardware is skipped", sec["counts"]["other"] == 1, sec["counts"])
+check("replacing an app is notable", "Replace imv and mpv with Omaview" in titles, titles)
+check("removed packages you have are listed", any(t.startswith("Removes packages you have: imv") for t in titles), titles)
+check("the plugin calling a removed program is named",
+      any("someone.bar" in i["detail"] for i in sec["items"] if i["title"].startswith("Removes")), sec["items"][:2])
+
+cases = [
+    ("Show the disk unlock prompt on the Lenovo IdeaPad Slim 5x", "other"),
+    ("Give the ThinkPad X1 Carbon its fan curve", "yours"),
+    ("Give the ASUS Zenbook A16 working speakers", "other"),
+    ("Let Intel GPUs map all of RAM but 8 GiB, not half", "yours"),
+    ("Switch NVIDIA machines on linux-omarchy from DKMS to prebuilt", "other"),
+    ("Install and enable intel-lpmd on Arrow Lake-U laptops", "maybe"),
+    ("Tune zram and reclaim for 8 GiB machines", "other"),
+    ("Install CMake for building Omarchy-style apps", "yours"),
+    ("Install the FaceTime HD camera driver on Intel Macs that have one", "other"),
+]
+for desc, want in cases:
+    got = p.migration_scope(desc, profile)
+    check(f"scope {want}: {desc[:50]}", got == want, got)
+
+# ---- versions --------------------------------------------------------------------
+check("upstream version strips epoch and pkgrel", p.upstream_version("1:7.3.6-11") == "7.3.6")
+check("rc versions get a dash", p.upstream_version("4.6.0rc3-1") == "4.6.0-rc3", p.upstream_version("4.6.0rc3-1"))
+check("minor bump is a feature release", p.version_jump("0.56.2-4", "0.57.2-12") == "feature")
+check("patch bump is a fix", p.version_jump("6.12.0-3", "6.12.1-1") == "fix")
+check("pkgrel-only is a rebuild", p.version_jump("0.3.2.r7.g2b-1", "0.3.2.r7.g2b-15") == "rebuild")
+check("two-part version patch is a fix", p.version_jump("262.1-1", "262.2-1") == "fix")
+check("date versions are feature drops", p.version_jump("20260916-1", "20261124-1") == "feature")
+
+# ---- core grouping ---------------------------------------------------------------
+sec = p.check_core([("qt6-base", "6.12.0-3", "6.12.1-1"), ("qt6-declarative", "6.12.0-1", "6.12.1-1"),
+                    ("hyprland", "0.56.2-4", "0.57.2-12"), ("bat", "0.26-1", "0.27-1")])
+check("Qt packages are grouped into one line", sum(1 for i in sec["items"] if i["title"].startswith("Qt 6")) == 1, sec["items"])
+check("feature releases sort first", sec["items"][0]["title"].startswith("Hyprland"), sec["items"])
+
+# ---- post-update: shell log scan --------------------------------------------------
+runtime = os.path.join(TMP, "run")
+write(os.path.join(runtime, "quickshell", "by-pid", str(os.getpid()), "log.log"),
+      "2026-12-06 INFO qml: started\n"
+      f"2026-12-06 WARN file://{PLUGINS}/someone.bar/Bar.qml:5:3: ScreenMoveRemap is not a type\n"
+      f"2026-12-06 DEBUG qml: Local plugin changed, reloading: someone.fine\n")
+os.environ["XDG_RUNTIME_DIR"] = runtime
+errs = p.shell_log_errors(["someone.bar", "someone.fine"])
+check("a QML error in a plugin is found in the shell log", "someone.bar" in errs, errs)
+check("ordinary log lines are not errors", "someone.fine" not in errs, errs)
+
+# ---- output hygiene --------------------------------------------------------------
+long = p.clip("x" * 1000)
+check("long text is clipped", len(long) <= p.MAX_TEXT, len(long))
+check("control characters are collapsed", "\n" not in p.clip("a\nb\tc"))
+
+print()
+print("all passed" if fails == 0 else f"{fails} failed")
+sys.exit(1 if fails else 0)
