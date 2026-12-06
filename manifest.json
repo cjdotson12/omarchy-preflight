@@ -2,24 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.cjdotson12.preflight",
   "name": "Preflight",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "cjdotson",
   "license": "MIT",
-  "description": "Know what an Omarchy update will break on your machine before you run it: plugins that use removed shell APIs, shortcut clashes, packages it removes, edits it overwrites, open issues for your hardware, and a check afterwards that everything still loads.",
-  "kinds": ["bar-widget"],
-  "entryPoints": {"barWidget": "Panel.qml"},
-  "barWidget": {
-    "displayName": "Preflight",
-    "description": "Shows when an Omarchy update is waiting and what it will change on this machine.",
-    "category": "System",
-    "allowMultiple": false,
-    "defaultSection": "right",
-    "defaults": {"checkHours": 6, "autoAnalyze": true, "githubLookups": true, "showWhenUpToDate": false},
-    "schema": [
-      {"key": "checkHours", "type": "integer", "label": "Check for updates every (hours)", "min": 1, "max": 48, "step": 1, "defaultValue": 6},
-      {"key": "autoAnalyze", "type": "boolean", "label": "Check a new release automatically (downloads the Omarchy packages, about 20 MB)", "defaultValue": true},
-      {"key": "githubLookups", "type": "boolean", "label": "Look up release notes and open issues on GitHub", "defaultValue": true},
-      {"key": "showWhenUpToDate", "type": "boolean", "label": "Show the icon when everything is up to date", "defaultValue": false}
-    ]
-  }
+  "description": "Know what an Omarchy update will break on your machine before you run it: plugins that use removed shell APIs, shortcut clashes, packages it removes, edits it overwrites, open issues for your hardware. Afterwards it checks everything still loads. Open with Update > Preflight, or from its notification.",
+  "kinds": ["service", "panel"],
+  "entryPoints": {"service": "Service.qml", "panel": "Panel.qml"}
 }

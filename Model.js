@@ -98,7 +98,8 @@ function parseReport(raw) {
 function parseStatus(raw) {
   var s = typeof raw === "string" ? lastJson(raw) : raw
   if (!s || typeof s !== "object" || s.ok !== true) {
-    return { ok: false, error: str(s && s.error ? s.error : "Could not check for updates", 300) }
+    return { ok: false, error: s ? str(s.error || "Could not check for updates", 300) : "", checkedAt: 0, current: "",
+             target: "", pending: 0, plugins: [], report: null, verify: null, config: parseConfig(null) }
   }
   var report = null
   if (s.report && typeof s.report === "object") {
@@ -118,7 +119,8 @@ function parseStatus(raw) {
       var it = parseItem(vsrc[i])
       if (it) vitems.push(it)
     }
-    verify = { from: str(s.verify.from, 40), to: str(s.verify.to, 40), ok: s.verify.ok === true, items: vitems }
+    verify = { from: str(s.verify.from, 40), to: str(s.verify.to, 40), ok: s.verify.ok === true,
+               canRestore: s.verify.canRestore === true, items: vitems }
   }
   var plugins = []
   var psrc = Array.isArray(s.plugins) ? s.plugins.slice(0, 30) : []
@@ -134,8 +136,28 @@ function parseStatus(raw) {
     pending: Math.max(0, Math.floor(num(s.pending))),
     plugins: plugins,
     report: report,
-    verify: verify
+    verify: verify,
+    config: parseConfig(s.config)
   }
+}
+
+function parseConfig(c) {
+  var cfg = { checkHours: 6, autoAnalyze: true, githubLookups: true }
+  if (!c || typeof c !== "object") return cfg
+  var h = Math.floor(num(c.checkHours))
+  if (h >= 1 && h <= 48) cfg.checkHours = h
+  if (typeof c.autoAnalyze === "boolean") cfg.autoAnalyze = c.autoAnalyze
+  if (typeof c.githubLookups === "boolean") cfg.githubLookups = c.githubLookups
+  return cfg
+}
+
+// Which view the panel opens on: "after" (post-update check) when asked for or when there is one to show.
+function initialView(payloadJson, status) {
+  var p = {}
+  try { p = JSON.parse(payloadJson || "{}") || {} } catch (e) { p = {} }
+  if (p.view === "after" && status && status.verify) return "after"
+  if (p.view === "report") return "report"
+  return status && status.verify && !(status.target) ? "after" : "report"
 }
 
 // "1:4.6.0-1" -> "4.6.0", "4.6.0rc3-1" -> "4.6.0 RC3"
@@ -151,33 +173,6 @@ function severityRank(sev) {
 
 function riskLabel(risk) {
   return risk === "high" ? "Will break things" : (risk === "medium" ? "Worth a look first" : "Looks safe")
-}
-
-// What the bar icon should say, given status and whether a check is running.
-function barState(status, analyzing) {
-  if (!status || !status.ok) return { visible: false, tone: "none" }
-  if (status.verify && !status.verify.ok) return { visible: true, tone: "high" }
-  if (status.verify) return { visible: true, tone: "ok" }
-  if (status.target === "" && status.plugins.length === 0) return { visible: false, tone: "none" }
-  if (analyzing) return { visible: true, tone: "busy" }
-  if (status.target !== "" && status.report) {
-    return { visible: true, tone: status.report.risk === "high" ? "high" : (status.report.risk === "medium" ? "warn" : "ok") }
-  }
-  return { visible: true, tone: "pending" }
-}
-
-function tooltip(status, analyzing) {
-  if (!status || !status.ok) return "Preflight"
-  if (status.verify) return status.verify.ok ? "Updated to Omarchy " + shortVersion(status.verify.to) + ": all good"
-                                           : "Updated to Omarchy " + shortVersion(status.verify.to) + ": something needs a look"
-  if (status.target === "") {
-    if (status.plugins.length > 0) return status.plugins.length === 1 ? "1 plugin update" : status.plugins.length + " plugin updates"
-    return "Omarchy is up to date"
-  }
-  var head = "Omarchy " + shortVersion(status.target) + " is available"
-  if (analyzing) return head + ": checking what it changes…"
-  if (!status.report) return head
-  return head + ": " + riskLabel(status.report.risk).toLowerCase()
 }
 
 function ago(unixSeconds, nowMs) {
@@ -199,6 +194,6 @@ function orderedSections(sections) {
 
 if (typeof module !== "undefined") {
   module.exports = { str: str, lastJson: lastJson, safeUrl: safeUrl, parseReport: parseReport, parseStatus: parseStatus,
-                     shortVersion: shortVersion, barState: barState, tooltip: tooltip, ago: ago,
+                     shortVersion: shortVersion, ago: ago, parseConfig: parseConfig, initialView: initialView,
                      orderedSections: orderedSections, riskLabel: riskLabel, severityRank: severityRank }
 }

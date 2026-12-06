@@ -7,8 +7,12 @@ Commands (all print one JSON object on stdout):
   analyze           Fetch the pending omarchy packages from your own pacman repo, compare them
                     with what is installed, and write the full report.
   report            Print the cached report (no work).
-  begin-update      Record the pre-update state (versions, plugins) so the next status can verify.
+  begin-update      Record the pre-update state now (status also keeps it current).
   dismiss-verify    Hide the post-update result.
+  notify            Send a desktop notification if the risk for the pending release changed.
+  post-update       Run by the post-update hook: check plugins and edits survived, notify, print a summary.
+  install           Add the post-update hook and the Update > Preflight menu entry (idempotent).
+  uninstall         Remove both.
 
 Nothing here runs anything from the downloaded packages: they are unpacked into the cache and
 read as text. The only network access is your configured pacman mirror (for the omarchy
@@ -48,12 +52,39 @@ CACHE_DIR = os.environ.get("PREFLIGHT_CACHE_DIR") or os.path.join(XDG_CACHE, "om
 PLUGINS_DIR = os.environ.get("PREFLIGHT_PLUGINS_DIR") or os.path.join(XDG_CONFIG, "omarchy", "plugins")
 HYPR_DIR = os.environ.get("PREFLIGHT_HYPR_DIR") or os.path.join(XDG_CONFIG, "hypr")
 MIGRATION_STATE = os.environ.get("PREFLIGHT_MIGRATION_STATE") or os.path.join(XDG_STATE, "omarchy", "migrations")
-NO_NETWORK = os.environ.get("PREFLIGHT_NO_GITHUB") == "1"
+CONFIG_PATH = os.environ.get("PREFLIGHT_CONFIG") or os.path.join(XDG_CONFIG, "omarchy", "preflight.json")
+
+
+def load_config():
+    """Optional ~/.config/omarchy/preflight.json: {"checkHours": 6, "autoAnalyze": true, "githubLookups": true}."""
+    cfg = {"checkHours": 6, "autoAnalyze": True, "githubLookups": True}
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            user = json.load(f)
+    except (OSError, ValueError):
+        user = {}
+    if isinstance(user, dict):
+        if isinstance(user.get("checkHours"), int) and 1 <= user["checkHours"] <= 48:
+            cfg["checkHours"] = user["checkHours"]
+        for k in ("autoAnalyze", "githubLookups"):
+            if isinstance(user.get(k), bool):
+                cfg[k] = user[k]
+    return cfg
+
+
+CONFIG = load_config()
+NO_NETWORK = os.environ.get("PREFLIGHT_NO_GITHUB") == "1" or not CONFIG["githubLookups"]
 
 REPORT_PATH = os.path.join(CACHE_DIR, "report.json")
 STATUS_PATH = os.path.join(CACHE_DIR, "status.json")
 PRE_UPDATE_PATH = os.path.join(CACHE_DIR, "pre-update.json")
 VERIFY_PATH = os.path.join(CACHE_DIR, "verify.json")
+NOTIFIED_PATH = os.path.join(CACHE_DIR, "notified.json")
+EDITS_DIR = os.path.join(CACHE_DIR, "edits")
+PLUGIN_ID = "io.github.cjdotson12.preflight"
+HOOKS_DIR = os.environ.get("PREFLIGHT_HOOKS_DIR") or os.path.join(XDG_CONFIG, "omarchy", "hooks")
+MENU_PATH = os.environ.get("PREFLIGHT_MENU_PATH") or os.path.join(XDG_CONFIG, "omarchy", "extensions", "omarchy-menu.jsonc")
+SUMMON = ["omarchy-shell", "shell", "summon", PLUGIN_ID]
 
 # Packages whose updates change how the desktop itself behaves.
 CORE_PACKAGES = [
@@ -181,12 +212,16 @@ def section(sid, title, items, headline_ok, headline=None):
 # ---------------------------------------------------------------------------- pending updates
 
 def checkupdates_db():
-    return os.environ.get("CHECKUPDATES_DB") or os.path.join(os.environ.get("TMPDIR", "/tmp"), f"checkup-db-{os.getuid()}")
+    # Our own copy of the sync databases. Sharing checkupdates' default (/tmp/checkup-db-$UID) with the
+    # built-in update icon made one of the two fail when both checked at once, and the icon then hid.
+    return os.path.join(CACHE_DIR, "checkup-db")
 
 
 def pending_updates():
     """[(name, old, new)] from checkupdates, which syncs a private copy of the db (no root)."""
-    code, stdout, stderr = run(["checkupdates", "--nocolor"], timeout=180)
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    code, stdout, stderr = run(["checkupdates", "--nocolor"], timeout=180,
+                               env=dict(os.environ, CHECKUPDATES_DB=checkupdates_db()))
     # 0: updates, 2: none, anything else: failure.
     if code == 2:
         return [], ""
@@ -740,6 +775,36 @@ def check_migrations(new, profile):
 
 # ---------------------------------------------------------------------------- local edits, defaults
 
+def edited_files():
+    """{path: sha256} for files inside the omarchy packages that differ from what pacman installed."""
+    found = {}
+    for pkg in OMARCHY_PACKAGES:
+        if not installed_version(pkg):
+            continue
+        code, stdout, stderr = run(["pacman", "-Qkk", pkg], timeout=120)
+        for line in (stdout + "\n" + stderr).splitlines():
+            m = re.match(rf"^(?:warning:\s*)?{re.escape(pkg)}:\s+(/\S+)\s+\((.+)\)", line)
+            if m and any(x in m.group(2) for x in ("SHA256", "Size mismatch")) and os.path.isfile(m.group(1)):
+                found[m.group(1)] = file_digest(m.group(1))
+    return found
+
+
+def backup_path(path):
+    return os.path.join(EDITS_DIR, path.lstrip("/"))
+
+
+def backup_edit(path):
+    """Keep a copy of a hand-edited packaged file, so an update that replaces it loses nothing."""
+    dest = backup_path(path)
+    try:
+        if os.path.getsize(path) > 4 * 1024 * 1024:
+            return
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(path, dest)
+    except OSError:
+        pass
+
+
 def check_local_edits():
     """Files you changed inside the omarchy packages; the update puts the packaged copy back."""
     items, seen = [], set()
@@ -760,11 +825,13 @@ def check_local_edits():
                 continue
             seen.add(path)
             missing = "No such file" in why
+            if not missing:
+                backup_edit(path)
             items.append(item("high" if not missing else "warn",
                               path.replace(OMARCHY_PATH, "$OMARCHY_PATH"),
                               "You deleted this packaged file; the update brings it back." if missing else
                               "You edited this packaged file; the update overwrites it with Omarchy's copy.",
-                              "Copy your change somewhere under ~/.config (or a plugin clone) before updating."))
+                              "Preflight saved a copy in ~/.cache/omarchy-preflight/edits and tells you after the update if it was replaced."))
     return section("patches", "Your edits to Omarchy's own files", items, "No hand edits to overwrite")
 
 
@@ -1026,15 +1093,41 @@ def cmd_status(fresh):
     s = summary_of(report)
     status["report"] = s if s and s["target"] == status.get("target") and s["target"] else None
     status["verify"] = verify_after_update()
+    refresh_baseline()
+    status["config"] = CONFIG
     status["ok"] = True
     return status
 
 
-def cmd_begin_update():
+def take_baseline():
     plugins = [{"id": p.get("id"), "enabled": bool(p.get("enabled"))} for p in shell_plugin_list() if not p.get("firstParty")]
-    state = {"at": int(time.time()), "version": installed_version(omarchy_package_name()), "plugins": plugins,
-             "report": summary_of(read_json(REPORT_PATH, None))}
-    write_json(PRE_UPDATE_PATH, state)
+    edits = edited_files()
+    for path in edits:
+        backup_edit(path)
+    return {"at": int(time.time()), "version": installed_version(omarchy_package_name()), "plugins": plugins,
+            "edits": edits, "report": summary_of(read_json(REPORT_PATH, None))}
+
+
+def refresh_baseline():
+    """Keep a "before" picture current, so an update started anywhere (the bar icon, the menu, a terminal)
+    can be checked afterwards. It is only replaced while the installed version is unchanged, or once the
+    post-update check for the new version has been written."""
+    pre = read_json(PRE_UPDATE_PATH, None)
+    now = installed_version(omarchy_package_name())
+    if not now:
+        return
+    if isinstance(pre, dict) and pre.get("version") and pre["version"] != now:
+        # Wait for the hook's final check (or an hour, if the hook never ran) before moving on.
+        v = read_json(VERIFY_PATH, None)
+        if not (isinstance(v, dict) and v.get("to") == now and (v.get("final") or time.time() - v.get("at", 0) > 3600)):
+            return
+    if isinstance(pre, dict) and pre.get("version") == now and time.time() - pre.get("at", 0) < 3 * 3600:
+        return
+    write_json(PRE_UPDATE_PATH, take_baseline())
+
+
+def cmd_begin_update():
+    write_json(PRE_UPDATE_PATH, take_baseline())
     try:
         os.remove(VERIFY_PATH)
     except OSError:
@@ -1066,16 +1159,21 @@ def shell_log_errors(plugin_ids):
     return found
 
 
-def verify_after_update():
-    pre = read_json(PRE_UPDATE_PATH, None)
-    if not isinstance(pre, dict) or not pre.get("version"):
-        return None
+def snapshot_available():
+    try:
+        return shutil.which("snapper") is not None and bool(os.listdir("/etc/snapper/configs"))
+    except OSError:
+        return False
+
+
+def verify_after_update(force=False):
     now = installed_version(omarchy_package_name())
-    if not now or now == pre["version"]:
-        return None
     cached = read_json(VERIFY_PATH, None)
-    if isinstance(cached, dict) and cached.get("to") == now:
+    if not force and isinstance(cached, dict) and cached.get("to") == now:
         return None if cached.get("dismissed") else cached
+    pre = read_json(PRE_UPDATE_PATH, None)
+    if not isinstance(pre, dict) or not pre.get("version") or not now or now == pre["version"]:
+        return None
     listed = {p.get("id"): p for p in shell_plugin_list()}
     items = []
     ids = [p["id"] for p in pre.get("plugins", []) if p.get("id")]
@@ -1085,16 +1183,28 @@ def verify_after_update():
         if not pid or not p.get("enabled"):
             continue
         now_p = listed.get(pid)
-        if not now_p:
+        if listed and not now_p:
             items.append(item("high", f"{pid} is gone", "It was installed before the update."))
-        elif not now_p.get("enabled"):
+        elif now_p and not now_p.get("enabled"):
             items.append(item("high", f"{pid} was turned off", "It was on before the update."))
         elif pid in errors:
             items.append(item("high", f"{pid} has errors", errors[pid], "Update the plugin, or disable it until it is fixed."))
-    if not items:
-        items.append(item("ok", "Every plugin you had on is still on and loading cleanly", ""))
-    result = {"from": pre["version"], "to": now, "at": int(time.time()), "items": items,
-              "ok": not any(i["severity"] == "high" for i in items), "dismissed": False}
+    for path, digest in sorted((pre.get("edits") or {}).items()):
+        if not os.path.isfile(path) or file_digest(path) == digest:
+            continue
+        saved = backup_path(path)
+        has_copy = os.path.isfile(saved) and file_digest(saved) == digest
+        items.append(item("warn", f"Your edit to {path.replace(OMARCHY_PATH, '$OMARCHY_PATH')} was replaced",
+                          f"The update put Omarchy's copy back. Yours is saved at {saved.replace(HOME, '~')}." if has_copy else
+                          "The update put Omarchy's copy back.",
+                          f"Compare them: diff {saved.replace(HOME, '~')} {path}" if has_copy else ""))
+    if not listed:
+        items.append(item("info", "Could not ask the shell which plugins are loaded", "Open Preflight again in a moment."))
+    ok = not any(i["severity"] == "high" for i in items)
+    if ok and not any(i["severity"] == "warn" for i in items):
+        items.insert(0, item("ok", "Every plugin you had on is still on and loading cleanly"))
+    result = {"from": pre["version"], "to": now, "at": int(time.time()), "items": items, "ok": ok,
+              "canRestore": (not ok) and snapshot_available(), "dismissed": False, "final": force}
     write_json(VERIFY_PATH, result)
     return result
 
@@ -1105,6 +1215,228 @@ def cmd_dismiss_verify():
         v["dismissed"] = True
         write_json(VERIFY_PATH, v)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------- notifications
+
+def short_version(v):
+    return re.sub(r"\.0$", "", upstream_version(v)) if v else ""
+
+
+def risk_message(report):
+    """(headline, body) for a report, naming the most serious finding."""
+    target = short_version(report.get("target", ""))
+    by_id = {s.get("id"): s for s in report.get("sections", [])}
+
+    def count(sid, sev="high"):
+        return sum(1 for i in by_id.get(sid, {}).get("items", []) if i.get("severity") == sev)
+
+    parts = []
+    n = sum(1 for i in by_id.get("plugins", {}).get("items", []) if i.get("severity") == "high")
+    if n:
+        parts.append(f"{n} of your plugins will break" if n > 1 else "1 of your plugins will break")
+    n = count("keybindings")
+    if n:
+        parts.append(f"{n} shortcut clashes" if n > 1 else "1 shortcut clash")
+    n = count("patches")
+    if n:
+        parts.append(f"{n} of your edits to Omarchy files will be replaced" if n > 1 else "1 of your edits to Omarchy files will be replaced")
+    if any(i.get("title", "").startswith("Removes packages") and i.get("severity") == "high"
+           for i in by_id.get("changes", {}).get("items", [])):
+        parts.append("it removes a program a plugin uses")
+    if by_id.get("rollback", {}).get("severity") == "high":
+        parts.append("no snapshot will be taken")
+    headline = f"Omarchy {target} is ready"
+    if parts:
+        body = parts[0][0].upper() + parts[0][1:] + (f", and {len(parts) - 1} more" if len(parts) > 1 else "") + "."
+    elif report.get("risk") == "medium":
+        body = f"{report.get('warnings', 0)} changes on this machine worth a look first."
+    else:
+        body = "Nothing on this machine looks likely to break."
+    return headline, body
+
+
+def cmd_notify():
+    """Notify once per change in (target, risk, blockers). Returns what it sent."""
+    report = read_json(REPORT_PATH, None)
+    s = summary_of(report)
+    status = read_json(STATUS_PATH, {})
+    if not s or not s["target"] or s["target"] != status.get("target"):
+        return {"ok": True, "sent": False}
+    key = {"target": s["target"], "risk": s["risk"], "blockers": s["blockers"]}
+    if read_json(NOTIFIED_PATH, None) == key:
+        return {"ok": True, "sent": False}
+    headline, body = risk_message(report)
+    urgency = "normal" if s["risk"] == "high" else "low"
+    code, _, err = run(["omarchy-notification-send", "--app-name", "Preflight", "-g", "\U000F05D5", "-u", urgency,
+                        headline, body, "--exec"] + SUMMON + ["{}"], timeout=10)
+    if code != 0:
+        return {"ok": False, "error": clip(err or "notification failed", 200)}
+    write_json(NOTIFIED_PATH, key)
+    return {"ok": True, "sent": True, "headline": headline, "body": body}
+
+
+# ---------------------------------------------------------------------------- after an update (hook)
+
+def wait_for_shell(seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        code, stdout, _ = run(["omarchy-shell", "shell", "ping"], timeout=5)
+        if code == 0:
+            return True
+        time.sleep(1)
+    return False
+
+
+def cmd_post_update():
+    """Run by the post-update hook in the update terminal. Prints for the terminal, notifies for the desktop."""
+    # The update restarts the shell before migrations; give plugins a moment to load and log errors.
+    if wait_for_shell(30):
+        time.sleep(6)
+    v = verify_after_update(force=True)
+    refresh_status = cmd_status(True)  # the old report no longer applies; also refreshes the baseline
+    del refresh_status
+    if not v:
+        print("Preflight: no Omarchy version change to check.")
+        return 0
+    print(f"Preflight: checked Omarchy {short_version(v['from'])} → {short_version(v['to'])}")
+    for i in v["items"]:
+        mark = {"high": "✗", "warn": "!", "ok": "✓"}.get(i["severity"], "·")
+        print(f"  {mark} {i['title']}")
+    if v.get("canRestore"):
+        print("  The snapshot taken before this update can be restored from the Preflight panel or the boot menu.")
+    bad = sum(1 for i in v["items"] if i["severity"] == "high")
+    replaced = sum(1 for i in v["items"] if i["severity"] == "warn")
+    if bad:
+        headline, body, urgency = f"Omarchy {short_version(v['to'])} broke something", \
+            ((f"{bad} problems" if bad > 1 else "A problem") + " with your plugins. Open Preflight to see " + ("them" if bad > 1 else "it") + (" or roll back." if v.get("canRestore") else ".")), "critical"
+    elif replaced:
+        headline, body, urgency = f"Omarchy {short_version(v['to'])} is installed", \
+            (f"It replaced {replaced} of your edited files. Your copies are saved." if replaced > 1 else
+             "It replaced one of your edited files. Your copy is saved."), "normal"
+    else:
+        headline, body, urgency = f"Omarchy {short_version(v['to'])} is installed", "Every plugin you had on still loads.", "low"
+    run(["omarchy-notification-send", "--app-name", "Preflight", "-g", "\U000F05D5", "-u", urgency, headline, body,
+         "--exec"] + SUMMON + ['{"view":"after"}'], timeout=10)
+    return 0
+
+
+# ---------------------------------------------------------------------------- ways in: hook and menu
+
+HOOK_NAME = "preflight"
+HOOK_BODY = f"""#!/bin/bash
+# Installed by the Preflight plugin ({PLUGIN_ID}). Checks that your plugins survived the update.
+# Remove with: python3 ~/.config/omarchy/plugins/{PLUGIN_ID}/backend/preflight.py uninstall
+backend="$HOME/.config/omarchy/plugins/{PLUGIN_ID}/backend/preflight.py"
+[[ -f $backend ]] || exit 0
+python3 "$backend" post-update || true
+"""
+MENU_ID = "update.preflight"
+# Omarchy's menu reader only strips comments that fill a whole line, so the marker goes on its own line
+# above what it marks; a comment after a value would make the whole file unreadable.
+MENU_MARK = "  // added by Preflight: the next line (remove both, or run preflight.py uninstall)\n"
+MENU_LINE = ('  "update.preflight": {"icon":"\U000F05D5","label":"Preflight","description":"See what the next update changes here",'
+             f'"when":"[[ -d $HOME/.config/omarchy/plugins/{PLUGIN_ID} ]]",'
+             f'"action":"omarchy-shell shell summon {PLUGIN_ID} {{}}"}},\n')
+
+
+def strip_jsonc_comments(text):
+    out, i, in_str = [], 0, False
+    while i < len(text):
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < len(text):
+                out.append(text[i + 1]); i += 2; continue
+            if c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True; out.append(c)
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = len(text) if j < 0 else j
+            continue
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = len(text) if j < 0 else j + 2
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def install_menu():
+    text = read_text(MENU_PATH) if os.path.exists(MENU_PATH) else "{\n}\n"
+    if f'"{MENU_ID}"' in strip_jsonc_comments(text):
+        return "present"
+    code = strip_jsonc_comments(text).rstrip()
+    close = text.rfind("}")
+    if close < 0 or not code.endswith("}"):
+        return "unreadable"
+    # The last real entry needs a comma after it when it has none; a comma on its own line is valid JSONC
+    # and avoids rewriting a line the user owns.
+    body = code[:-1].rstrip()
+    insert = MENU_MARK + "  ,\n" if body and body[-1] not in "{," else ""
+    new = text[:close].rstrip("\n") + "\n" + insert + MENU_MARK + MENU_LINE + text[close:]
+    os.makedirs(os.path.dirname(MENU_PATH), exist_ok=True)
+    tmp = MENU_PATH + ".preflight.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(new)
+    os.replace(tmp, MENU_PATH)
+    return "added"
+
+
+def uninstall_menu():
+    if not os.path.exists(MENU_PATH):
+        return "absent"
+    text = read_text(MENU_PATH)
+    src = text.splitlines(keepends=True)
+    lines, skip = [], False
+    for l in src:
+        if skip:
+            skip = False
+            continue
+        if l.strip().startswith("// added by Preflight"):
+            skip = True
+            continue
+        # Lines written by earlier versions carried the marker at the end.
+        if "added by Preflight" in l and (f'"{MENU_ID}"' in l or l.strip().startswith(",")):
+            continue
+        lines.append(l)
+    if len(lines) == len(src):
+        return "absent"
+    with open(MENU_PATH, "w", encoding="utf-8") as f:
+        f.write("".join(lines))
+    return "removed"
+
+
+def install_hook():
+    d = os.path.join(HOOKS_DIR, "post-update.d")
+    path = os.path.join(d, HOOK_NAME)
+    if read_text(path) == HOOK_BODY:
+        return "present"
+    os.makedirs(d, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(HOOK_BODY)
+    os.chmod(path, 0o755)
+    return "added"
+
+
+def uninstall_hook():
+    path = os.path.join(HOOKS_DIR, "post-update.d", HOOK_NAME)
+    if os.path.isfile(path) and PLUGIN_ID in read_text(path):
+        os.remove(path)
+        return "removed"
+    return "absent"
+
+
+def cmd_install():
+    return {"ok": True, "hook": install_hook(), "menu": install_menu()}
+
+
+def cmd_uninstall():
+    return {"ok": True, "hook": uninstall_hook(), "menu": uninstall_menu()}
 
 
 def main(argv):
@@ -1120,6 +1452,14 @@ def main(argv):
             out(cmd_begin_update())
         elif cmd == "dismiss-verify":
             out(cmd_dismiss_verify())
+        elif cmd == "notify":
+            out(cmd_notify())
+        elif cmd == "install":
+            out(cmd_install())
+        elif cmd == "uninstall":
+            out(cmd_uninstall())
+        elif cmd == "post-update":
+            return cmd_post_update()
         else:
             out({"ok": False, "error": f"unknown command {cmd}"})
             return 2

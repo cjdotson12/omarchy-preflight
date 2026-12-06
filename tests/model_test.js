@@ -48,25 +48,39 @@ check("failed report keeps the error", M.parseReport('{"ok": false, "error": "bo
 check("garbage is a clean failure", M.parseReport("not json").ok === false)
 check("huge item lists are capped", M.parseReport({ ok: true, sections: [{ items: new Array(500).fill({ title: "x" }) }] }).sections[0].items.length <= 61)
 
-// ---- status and bar state ------------------------------------------------------------
+// ---- status, config, views -----------------------------------------------------------
 const pending = M.parseStatus(JSON.stringify({ ok: true, current: "4.5.0-3", target: "4.6.0-1", pending: 333, plugins: [] }))
-check("pending update shows the icon", M.barState(pending, false).visible && M.barState(pending, false).tone === "pending")
-check("checking shows busy", M.barState(pending, true).tone === "busy")
-const risky = M.parseStatus({ ok: true, target: "4.6.0-1", plugins: [], report: { target: "4.6.0-1", risk: "high" } })
-check("high risk shows red", M.barState(risky, false).tone === "high")
-const current = M.parseStatus({ ok: true, target: "", plugins: [] })
-check("up to date hides the icon", !M.barState(current, false).visible)
-const plugins = M.parseStatus({ ok: true, target: "", plugins: [{ id: "x", commits: 3 }] })
-check("plugin updates alone show the icon", M.barState(plugins, false).visible)
-const verified = M.parseStatus({ ok: true, target: "", plugins: [], verify: { from: "4.5.0-3", to: "4.6.0-1", ok: false, items: [] } })
-check("a failed post-update check shows red", M.barState(verified, false).tone === "high")
-check("broken status hides the icon", !M.barState(M.parseStatus("oops"), false).visible)
+check("status parses", pending.ok && pending.pending === 333)
+check("missing config gets defaults", pending.config.checkHours === 6 && pending.config.autoAnalyze === true)
+check("config is bounded", M.parseStatus({ ok: true, config: { checkHours: 999, githubLookups: false } }).config.checkHours === 6)
+check("config booleans are read", M.parseStatus({ ok: true, config: { githubLookups: false } }).config.githubLookups === false)
+check("a broken status still has the full shape", (function(s) { return !s.ok && Array.isArray(s.plugins) && s.config.checkHours === 6 })(M.parseStatus("oops")))
+const after = M.parseStatus({ ok: true, target: "", plugins: [], verify: { from: "4.5.0-3", to: "4.6.0-1", ok: false, canRestore: true, items: [] } })
+check("restore offer is read", after.verify.canRestore === true)
+check("the notification's view opens the after view", M.initialView('{"view":"after"}', after) === "after")
+check("with no pending update the last check shows first", M.initialView("{}", after) === "after")
+check("with a pending update the report shows first", M.initialView("{}", M.parseStatus({ ok: true, target: "4.7.0-1", plugins: [], verify: after.verify })) === "report")
+check("asking for after with nothing to show falls back", M.initialView('{"view":"after"}', pending) === "report")
+check("bad payload is ignored", M.initialView("{not json", pending) === "report")
+
+// ---- the menu entry, read by Omarchy's own menu parser -----------------------------------
+const menuModel = "/usr/share/omarchy/shell/plugins/menu/MenuModel.js"
+const menuFile = process.env.PREFLIGHT_MENU_FILE
+if (menuFile && fs.existsSync(menuModel)) {
+  const msrc = fs.readFileSync(menuModel, "utf8").replace(/^\.pragma.*$/m, "").replace(/^\.import.*$/mg, "")
+  const mm = { exports: {} }
+  new Function("module", msrc + "\nmodule.exports = { readMenuJsonc: readMenuJsonc }")(mm)
+  const rows = mm.exports.readMenuJsonc(fs.readFileSync(menuFile, "utf8"))
+  check("Omarchy's menu reader accepts the file with our entry", rows !== null, rows)
+  check("our row is there", !!rows && rows.some(r => r.id === "update.preflight" && r.parent === "update"), rows)
+  check("the user's own rows are kept", !!rows && rows.some(r => r.id === "personal"), rows)
+} else {
+  console.log("SKIP menu parser check (run via tests/run.sh on an Omarchy machine)")
+}
 
 // ---- text ----------------------------------------------------------------------------
 check("short version", M.shortVersion("1:4.6.0-1") === "4.6.0", M.shortVersion("1:4.6.0-1"))
 check("rc version", M.shortVersion("4.6.0rc3-1") === "4.6.0 RC3", M.shortVersion("4.6.0rc3-1"))
-check("tooltip names the release", M.tooltip(pending, false).indexOf("4.6.0") >= 0)
-check("tooltip says up to date", M.tooltip(current, false) === "Omarchy is up to date")
 check("ago in minutes", M.ago(1000, 1000 * 1000 + 300 * 1000) === "5 min ago")
 check("ago of nothing is empty", M.ago(0) === "")
 

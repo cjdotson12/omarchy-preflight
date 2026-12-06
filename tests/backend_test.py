@@ -192,6 +192,63 @@ errs = p.shell_log_errors(["someone.bar", "someone.fine"])
 check("a QML error in a plugin is found in the shell log", "someone.bar" in errs, errs)
 check("ordinary log lines are not errors", "someone.fine" not in errs, errs)
 
+# ---- notifications -----------------------------------------------------------------
+report = {"target": "4.6.0-1", "risk": "high", "warnings": 3, "sections": [
+    {"id": "plugins", "items": [{"severity": "high"}, {"severity": "high"}]},
+    {"id": "patches", "items": [{"severity": "high"}]}]}
+head, body = p.risk_message(report)
+check("headline names the release", head == "Omarchy 4.6 is ready", head)
+check("body leads with the worst finding", body.startswith("2 of your plugins will break"), body)
+check("body counts the rest", "and 1 more" in body, body)
+head, body = p.risk_message({"target": "4.6.1-1", "risk": "low", "sections": []})
+check("a safe release says so", "Nothing on this machine" in body and head == "Omarchy 4.6.1 is ready", (head, body))
+
+# ---- before/after snapshot -----------------------------------------------------------
+os.makedirs(p.CACHE_DIR, exist_ok=True)
+edited = os.path.join(TMP, "edited.sh")
+write(edited, "mine\n")
+p.installed_version = lambda pkg: {"omarchy": "4.6.0-1"}.get(pkg, "")
+p.shell_plugin_list = lambda: [{"id": "someone.fine", "enabled": True}]
+p.write_json(p.PRE_UPDATE_PATH, {"at": 1, "version": "4.5.0-3", "plugins": [{"id": "someone.fine", "enabled": True},
+                                                                              {"id": "someone.gone", "enabled": True}],
+                                 "edits": {edited: p.file_digest(edited)}})
+p.backup_edit(edited)
+write(edited, "omarchy's copy\n")
+p.edited_files = lambda: {}
+p.refresh_baseline()
+check("the before snapshot survives until the update is checked",
+      p.read_json(p.PRE_UPDATE_PATH)["version"] == "4.5.0-3")
+v = p.verify_after_update(force=True)
+titles = [i["title"] for i in v["items"]]
+check("a plugin missing after the update is flagged", "someone.gone is gone" in titles, titles)
+check("a replaced edit is flagged", any("was replaced" in t for t in titles), titles)
+check("the saved copy is named", any("saved at" in i["detail"] for i in v["items"]), v["items"])
+check("the hook's check is final", v["final"] is True)
+p.refresh_baseline()
+check("after the final check the snapshot moves to the new version",
+      p.read_json(p.PRE_UPDATE_PATH)["version"] == "4.6.0-1")
+check("a dismissed check stays hidden", (p.cmd_dismiss_verify() and p.verify_after_update()) is None)
+
+# ---- hook and menu entry -------------------------------------------------------------
+p.HOOKS_DIR = os.path.join(TMP, "hooks")
+p.MENU_PATH = os.path.join(TMP, "menu.jsonc")
+original = '{\n  "personal": {"label":"Personal"}\n  // a comment\n}\n'
+write(p.MENU_PATH, original)
+check("install adds both", p.cmd_install() == {"ok": True, "hook": "added", "menu": "added"})
+check("install is idempotent", p.cmd_install() == {"ok": True, "hook": "present", "menu": "present"})
+menu = open(p.MENU_PATH).read()
+check("no comment follows a value on the same line (Omarchy's reader only strips whole-line comments)",
+      not any("//" in l and not l.strip().startswith("//") and "://" not in l for l in menu.splitlines()), menu)
+check("the hook exits quietly once the plugin is gone", "|| exit 0" in open(os.path.join(p.HOOKS_DIR, "post-update.d", "preflight")).read())
+p.cmd_uninstall()
+check("uninstall restores the menu file exactly", open(p.MENU_PATH).read() == original)
+check("uninstall removes the hook", not os.path.exists(os.path.join(p.HOOKS_DIR, "post-update.d", "preflight")))
+write(os.path.join(TMP, "menu-out.jsonc"), "")
+p.MENU_PATH = os.path.join(TMP, "menu-check.jsonc")
+write(p.MENU_PATH, original)
+p.cmd_install()
+print("MENU_FILE_FOR_NODE " + p.MENU_PATH)
+
 # ---- output hygiene --------------------------------------------------------------
 long = p.clip("x" * 1000)
 check("long text is clipped", len(long) <= p.MAX_TEXT, len(long))
