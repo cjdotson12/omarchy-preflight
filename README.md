@@ -1,6 +1,6 @@
 # Update Preflight
 
-![Update Preflight: know what an Omarchy update will change on your computer, before you run it. The report shows a safe-to-update verdict, download size, restart and undo, and each app the update swaps.](preview.png)
+![Update Preflight: safe to update? See what changes before you do. The report shows a Safe to update verdict and each app the update replaces with a new one.](preview.png)
 
 **Know what an Omarchy update will change on your computer, and whether it's safe, before you run it.**
 
