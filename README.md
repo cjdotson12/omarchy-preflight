@@ -107,7 +107,8 @@ everything along with the technical details.
 | --- | --- |
 | ↑ ↓ / j k | Move between Overview and the topics |
 | T | Show or hide technical details (remembered) |
-| PgUp / PgDn | Scroll the details |
+| PgUp / PgDn | Scroll the details one screen at a time |
+| Home / End | Jump to the top or bottom of the details |
 | Tab | Switch between the next update and the last one (after an update) |
 | R | Check again |
 | U | Update now (runs `omarchy update` in a terminal, which still asks before it starts) |

@@ -94,8 +94,10 @@ Item {
 
   function runUpdate() {
     if (!svc || !hasTarget) return
-    svc.beginUpdate(function() {
-      svc.run(["omarchy-launch-floating-terminal-with-presentation", "omarchy-update"])
+    // The callback runs after this panel has closed, so it holds the service itself, not this panel's property.
+    var service = svc
+    service.beginUpdate(function() {
+      service.run(["omarchy-launch-floating-terminal-with-presentation", "omarchy-update"])
     })
     dismiss()
   }
@@ -141,6 +143,11 @@ Item {
 
   onSectionsChanged: if (selected > sections.length) selected = 0
 
+  // The scroll area the keyboard moves: the report's details, or the last-update view.
+  function pane() { return root.view === "after" ? afterFlick : detail }
+  // PgUp/PgDn move exactly one screen, keeping a little of the previous one in view.
+  function page(direction) { var p = pane(); p.scrollBy(direction * p.height * 0.85) }
+
   Timer { id: copiedTimer; interval: 1600; onTriggered: root.copied = "" }
 
   OverlayWindow {
@@ -162,8 +169,10 @@ Item {
         if (event.key === Qt.Key_Escape) { root.dismiss(); event.accepted = true }
         else if (event.key === Qt.Key_Down || event.key === Qt.Key_J) { root.move(1); event.accepted = true }
         else if (event.key === Qt.Key_Up || event.key === Qt.Key_K) { root.move(-1); event.accepted = true }
-        else if (event.key === Qt.Key_PageDown) { detail.flick(0, -1600); afterFlick.flick(0, -1600); event.accepted = true }
-        else if (event.key === Qt.Key_PageUp) { detail.flick(0, 1600); afterFlick.flick(0, 1600); event.accepted = true }
+        else if (event.key === Qt.Key_PageDown) { root.page(1); event.accepted = true }
+        else if (event.key === Qt.Key_PageUp) { root.page(-1); event.accepted = true }
+        else if (event.key === Qt.Key_Home) { root.pane().contentY = 0; event.accepted = true }
+        else if (event.key === Qt.Key_End) { root.pane().scrollBy(root.pane().contentHeight); event.accepted = true }
         else if (event.key === Qt.Key_T) { root.setTechnical(!root.technical); event.accepted = true }
         else if (event.key === Qt.Key_Tab && root.verify) { root.view = root.view === "after" ? "report" : "after"; event.accepted = true }
         else if (event.key === Qt.Key_R && root.view === "report" && root.svc) { root.svc.analyze(); event.accepted = true }
@@ -288,13 +297,10 @@ Item {
             spacing: Style.space(16)
 
             // Left: the overview, then one row per section, worst first.
-            Flickable {
+            ScrollPane {
               Layout.preferredWidth: Math.min(Style.space(320), card.width * 0.36)
               Layout.fillHeight: true
               contentHeight: sectionList.implicitHeight
-              clip: true
-              boundsBehavior: Flickable.StopAtBounds
-              interactive: contentHeight > height
 
               Column {
                 id: sectionList
@@ -341,14 +347,11 @@ Item {
             Rectangle { Layout.fillHeight: true; width: 1; color: root.foreground; opacity: 0.12 }
 
             // Right: the overview, the selected section, or what's going on when there's no report yet.
-            Flickable {
+            ScrollPane {
               id: detail
               Layout.fillWidth: true
               Layout.fillHeight: true
               contentHeight: detailCol.implicitHeight
-              clip: true
-              boundsBehavior: Flickable.StopAtBounds
-              interactive: contentHeight > height
 
               Column {
                 id: detailCol
@@ -635,15 +638,12 @@ Item {
           }
 
           // ---- Body: after the last update ---------------------------------------
-          Flickable {
+          ScrollPane {
             id: afterFlick
             visible: root.view === "after"
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentHeight: afterCol.implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            interactive: contentHeight > height
             Column {
               id: afterCol
               width: parent.width - Style.space(8)
@@ -751,6 +751,46 @@ Item {
   }
 
   // ---- Components -------------------------------------------------------------------
+
+  // A scroll area that moves with your hand, the way Omarchy's own menu does: a touchpad scrolls by exactly the
+  // distance you move, and each wheel notch moves three lines, straight away. Qt's default turns each notch into
+  // a short eased flick, which trails behind the wheel. A thin bar shows where you are when there's more.
+  component ScrollPane: Flickable {
+    id: sp
+    clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    interactive: contentHeight > height
+    readonly property real lineStep: Style.space(40)
+
+    function scrollBy(dy) {
+      var bottom = Math.max(0, contentHeight - height)
+      contentY = Math.max(0, Math.min(bottom, contentY + dy))
+    }
+
+    WheelHandler {
+      target: null
+      acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+      onWheel: function(event) {
+        if (sp.contentHeight <= sp.height) return
+        var dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 120 * sp.lineStep * 3
+        sp.scrollBy(-dy)
+        event.accepted = true
+      }
+    }
+
+    Rectangle {
+      parent: sp
+      visible: sp.contentHeight > sp.height
+      anchors.right: parent.right
+      width: Style.space(3)
+      radius: width / 2
+      color: root.foreground
+      opacity: sp.moving || sp.dragging ? 0.45 : 0.18
+      height: Math.max(Style.space(24), sp.height * sp.height / Math.max(1, sp.contentHeight))
+      y: (sp.height - height) * (sp.contentY / Math.max(1, sp.contentHeight - sp.height))
+      Behavior on opacity { NumberAnimation { duration: 150 } }
+    }
+  }
 
   component PlainText: Text {
     textFormat: Text.PlainText
