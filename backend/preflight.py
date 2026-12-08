@@ -302,6 +302,29 @@ GLOSSARY = {
 }
 
 
+# What each app is for, in a few words: the grey label after a swap ("Files · file manager"). Omarchy's
+# migration usually says it ("Replace Nautilus with Files as the file manager"); when it doesn't ("Replace imv and
+# mpv with Omaview"), this fills it in from the new app or the ones it replaces.
+ROLES = {
+    "files": "file manager", "folio": "file manager", "nautilus": "file manager",
+    "papers": "document viewer", "evince": "document viewer",
+    "omaview": "photos, videos and music", "imv": "image viewer", "mpv": "video player",
+    "plymouth": "boot screen", "omarchy boot splash": "boot screen",
+    "sddm": "login screen", "greetd": "login screen",
+    "google chrome": "browser", "chromium": "browser",
+}
+
+
+def role_for(new, olds):
+    """The role label for a swap Omarchy didn't name one for, or "" when the new name already says it."""
+    for name in [new] + list(olds):
+        key = name.lower().strip()
+        role = ROLES.get(key) or next((r for k, r in ROLES.items() if key.startswith(k + " ") or key.endswith(" " + k)), "")
+        if role:
+            return "" if role.split()[-1] in new.lower() else role
+    return ""
+
+
 COMPONENTS = [
     # (pattern, plain name, what it is)
     (r"^linux(-omarchy|-zen|-lts|-hardened|-aurora)?$", "Linux kernel", "the core of the system; it talks to your hardware"),
@@ -664,7 +687,16 @@ def check_plugins(old, new):
                         problems.append(f"{rel} uses {t}, which {mod} no longer has")
             for key in sorted(set(re.findall(r"I18n\.tn?\(\s*\"([^\"]+)\"", text)) & removed_keys):
                 gone_strings.append(f'{rel} reads the Omarchy string "{key}", which is gone')
-        if problems:
+        if problems and p["id"] == PLUGIN_ID:
+            items.append(item("high", "Preflight itself needs an update first",
+                              "This release removes a part of the Omarchy shell that Preflight uses. If you update "
+                              "first, Preflight won't load afterwards, so you won't get its after-update check or any "
+                              "notifications from it.",
+                              "Update Preflight now, then come back here. If there's no fix yet, you can still update: "
+                              "Omarchy's update doesn't depend on Preflight, and Preflight comes back once it's fixed.",
+                              f"omarchy plugin update {p['id']}",
+                              f"{p['id']}: " + "; ".join(problems[:4]) + (f" (+{len(problems) - 4} more)" if len(problems) > 4 else "")))
+        elif problems:
             items.append(item("high", f"{p['name']} will stop working",
                               "This plugin uses a part of the Omarchy shell that the update removes. When the shell "
                               "can't load a plugin it leaves it out, so whatever it adds (an icon, a panel) disappears.",
@@ -952,8 +984,9 @@ def change_visual(desc):
             if not m:
                 return None
             old, new, role = m.groups()
-            swaps.append({"from": [x for x in re.split(r",\s*|\s+and\s+", old) if x][:4],
-                          "to": re.sub(r"^the ", "", new), "role": role or ""})
+            olds = [x for x in re.split(r",\s*|\s+and\s+", old) if x][:4]
+            new = re.sub(r"^the ", "", new)
+            swaps.append({"from": olds, "to": new, "role": role or role_for(new, olds)})
         return {"kind": "swap", "swaps": swaps}
     m = re.match(r"^Offer to switch the default browser from (.+?) to (.+)$", desc)
     if m:

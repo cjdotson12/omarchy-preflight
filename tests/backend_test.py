@@ -126,6 +126,29 @@ check("a plugin using only surviving types is listed as fine", "Should keep work
 check("section severity is high", sec["severity"] == "high", sec["severity"])
 check("removed API list is exposed", "qs.Ui.ScreenMoveRemap" in sec["removedApi"], sec["removedApi"])
 
+# Preflight itself broken by a release: its own finding, saying what that means for its after-update check.
+me = os.path.join(PLUGINS, p.PLUGIN_ID)
+write(os.path.join(me, "manifest.json"), json.dumps({"id": p.PLUGIN_ID, "name": "Update Preflight"}))
+write(os.path.join(me, "Panel.qml"), "import QtQuick\nimport qs.Ui\nItem { ScreenMoveRemap {} }\n")
+sec = p.check_plugins(OLD, NEW)
+mine = next((i for i in sec["items"] if i["title"] == "Preflight itself needs an update first"), None)
+check("when a release breaks Preflight itself, it says so first", mine is not None and mine["severity"] == "high",
+      [i["title"] for i in sec["items"]])
+check("and explains you'd lose its after-update check", mine is not None and "after-update check" in mine["detail"])
+check("and that the update itself doesn't depend on it", mine is not None and "doesn't depend on Preflight" in mine["action"])
+check("with the command to update it", mine is not None and mine["command"] == f"omarchy plugin update {p.PLUGIN_ID}")
+shutil.rmtree(me)
+
+# ---- swap labels ----------------------------------------------------------------
+def roles(desc):
+    return [(w["to"], w["role"]) for w in p.change_visual(desc)["swaps"]]
+check("a swap Omarchy names a role for keeps it", roles("Replace Nautilus with Files as the file manager") == [("Files", "file manager")])
+check("a swap without one gets it from the app", roles("Replace imv and mpv with Omaview") == [("Omaview", "photos, videos and music")])
+check("each swap in a pair gets its own, unless the name already says it",
+      roles("Replace Plymouth with the Omarchy boot splash, and SDDM with greetd's login screen")
+      == [("Omarchy boot splash", "boot screen"), ("greetd's login screen", "")])
+check("an unknown app gets no made-up label", roles("Replace foo with bar") == [("bar", "")])
+
 # ---- clone drift -----------------------------------------------------------------
 p.user_plugins_orig = p.user_plugins
 p.user_plugins = lambda: [dict(x, clonedFrom="omarchy.bar") if x["id"] == "someone.bar" else x for x in p.user_plugins_orig()]
