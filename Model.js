@@ -192,7 +192,7 @@ function parseStatus(raw) {
   var s = typeof raw === "string" ? lastJson(raw) : raw
   if (!s || typeof s !== "object" || s.ok !== true) {
     return { ok: false, error: s ? str(s.error || "Could not check for updates", 300) : "", checkedAt: 0, current: "",
-             target: "", pending: 0, plugins: [], report: null, verify: null, config: parseConfig(null), setup: parseSetup(null) }
+             target: "", pending: 0, plugins: [], report: null, verify: null, config: parseConfig(null), intro: parseIntro(null), updating: false }
   }
   var report = null
   if (s.report && typeof s.report === "object") {
@@ -231,17 +231,18 @@ function parseStatus(raw) {
     report: report,
     verify: verify,
     config: parseConfig(s.config),
-    setup: parseSetup(s.setup)
+    intro: parseIntro(s.intro),
+    updating: s.updating === true
   }
 }
 
-// Whether the menu entry and post-update hook are in place, and whether you've answered the setup card.
-// A missing answer counts as answered, so an old backend never makes the card nag.
-function parseSetup(raw) {
+// The first-run "how to open Preflight" card: the lines to paste yourself (Preflight never edits those files).
+// A missing field counts as seen, so an old backend never shows the card.
+function parseIntro(raw) {
   var s = raw && typeof raw === "object" ? raw : {}
-  return { menu: s.menu === true, hook: s.hook === true, hookConflict: s.hookConflict === true, asked: s.asked !== false,
-           menuPath: str(s.menuPath || "~/.config/omarchy/extensions/omarchy-menu.jsonc", 200),
-           hookPath: str(s.hookPath || "~/.config/omarchy/hooks/post-update.d/preflight", 200) }
+  return { seen: s.seen !== false,
+           keybinding: str(s.keybinding, 200), bindingsPath: str(s.bindingsPath || "~/.config/hypr/bindings.lua", 200),
+           menuLine: str(s.menuLine, 300), menuPath: str(s.menuPath || "~/.config/omarchy/extensions/omarchy-menu.jsonc", 200) }
 }
 
 function parseConfig(c) {
@@ -309,6 +310,6 @@ function orderedSections(sections) {
 if (typeof module !== "undefined") {
   module.exports = { str: str, lastJson: lastJson, safeUrl: safeUrl, parseReport: parseReport, parseStatus: parseStatus,
                      shortVersion: shortVersion, ago: ago, parseConfig: parseConfig, initialView: initialView,
-                     orderedSections: orderedSections, riskLabel: riskLabel, parseVisual: parseVisual, parseSetup: parseSetup, keyCaps: keyCaps,
+                     orderedSections: orderedSections, riskLabel: riskLabel, parseVisual: parseVisual, parseIntro: parseIntro, keyCaps: keyCaps,
                      needsAction: needsAction, actionRest: actionRest, splitFact: splitFact, groupLabel: groupLabel, parseSummary: parseSummary, LEGEND: LEGEND, severityRank: severityRank }
 }

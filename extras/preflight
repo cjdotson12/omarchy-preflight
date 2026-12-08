@@ -1,0 +1,8 @@
+#!/bin/bash
+# Optional: prints Preflight's after-update check in the update terminal.
+# You add it yourself, with Omarchy's own command:
+#   omarchy hook install post-update ~/.config/omarchy/plugins/io.github.cjdotson12.preflight/extras/preflight
+# Preflight runs the same check on its own without it; this only adds the printout.
+backend="$HOME/.config/omarchy/plugins/io.github.cjdotson12.preflight/backend/preflight.py"
+[[ -f $backend ]] || exit 0
+python3 "$backend" post-update || true

@@ -109,11 +109,11 @@ check("the rest of a nothing-to-do answer is kept", M.actionRest({ action: "Noth
 check("a heads-up has nothing left over", M.actionRest({ action: "Nothing to do; just a heads-up." }) === "")
 check("sizes split into value and label", M.splitFact("3.0 GB to download").value === "3.0 GB")
 
-// ---- setup card ------------------------------------------------------------------------
-check("a missing setup field never shows the card", M.parseStatus({ ok: true }).setup.asked === true)
+// ---- first-run card ------------------------------------------------------------------
+check("a missing intro field never shows the card", M.parseStatus({ ok: true }).intro.seen === true)
 check("hardware lookups default off", M.parseStatus({ ok: true }).config.hardwareLookups === false)
-check("a hook conflict is read", M.parseStatus({ ok: true, setup: { hookConflict: true } }).setup.hookConflict === true)
-check("an unanswered setup shows the card", M.parseStatus({ ok: true, setup: { asked: false } }).setup.asked === false)
+check("the updating flag is read", M.parseStatus({ ok: true, updating: true }).updating === true)
+check("an unseen intro shows the card", M.parseStatus({ ok: true, intro: { seen: false } }).intro.seen === false)
 
 // ---- text ----------------------------------------------------------------------------
 check("short version", M.shortVersion("1:4.6.0-1") === "4.6.0", M.shortVersion("1:4.6.0-1"))
