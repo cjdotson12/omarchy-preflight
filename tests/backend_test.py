@@ -7,6 +7,7 @@ analysis finds what it should. Needs no network, root, or real update.
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 
@@ -21,6 +22,7 @@ os.environ.update({
     "PREFLIGHT_OMARCHY_PATH": OLD, "PREFLIGHT_CACHE_DIR": os.path.join(TMP, "cache"),
     "PREFLIGHT_PLUGINS_DIR": PLUGINS, "PREFLIGHT_HYPR_DIR": HYPR, "PREFLIGHT_MIGRATION_STATE": STATE,
     "PREFLIGHT_NO_GITHUB": "1", "XDG_CONFIG_HOME": os.path.join(TMP, "config"),
+    "PREFLIGHT_STATE_DIR": os.path.join(TMP, "state-preflight"),
 })
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 import preflight as p  # noqa: E402
@@ -237,7 +239,7 @@ check("a plugin missing after the update is flagged", "someone.gone is missing" 
 check("a replaced edit is flagged", any("was undone" in t for t in titles), titles)
 check("the saved copy can be compared", any(i.get("command", "").startswith("diff ") for i in v["items"]), v["items"])
 check("plugins that survived are named", "Still working: someone.fine" in titles, titles)
-check("the hook's check is final", v["final"] is True)
+check("a forced check is final", v["final"] is True)
 p.refresh_baseline()
 check("after the final check the snapshot moves to the new version",
       p.read_json(p.PRE_UPDATE_PATH)["version"] == "4.6.0-1")
@@ -255,118 +257,47 @@ p.verify_after_update, p.cmd_status, p.wait_for_shell = saved
 check("the after-update notification names the problem, not just 'something'",
       bool(sent) and "someone.gone is missing" in sent[-1][7] and "something" not in sent[-1][7], sent[-1:])
 check("the after-update notification says what to do", bool(sent) and "Reinstall" in sent[-1][8], sent[-1:])
+check("the after-update notification goes out once, whoever sends it", p.notify_after(p.read_json(p.VERIFY_PATH)) is False)
 check("a dismissed check stays hidden", (p.cmd_dismiss_verify() and p.verify_after_update()) is None)
 
-# ---- hook and menu entry -------------------------------------------------------------
-p.HOOKS_DIR = os.path.join(TMP, "hooks")
-p.MENU_PATH = os.path.join(TMP, "menu.jsonc")
-original = '{\n  "personal": {"label":"Personal"}\n  // a comment\n}\n'
-write(p.MENU_PATH, original)
-check("nothing is set up until asked", p.setup_state() == dict(p.setup_state(), hook=False, menu=False, asked=False))
+# ---- without a hook: the service checks once the update has finished -------------------
+os.remove(p.VERIFY_PATH)
+p.write_json(p.PRE_UPDATE_PATH, {"at": 1, "version": "4.5.0-3", "plugins": [{"id": "someone.fine", "enabled": True},
+                                                                              {"id": "someone.gone", "enabled": True}], "edits": {}})
+real_running = p.update_running
+p.update_running = lambda: True
+check("while the update is still running, nothing is checked yet", p.verify_after_update() is None and not os.path.exists(p.VERIFY_PATH))
+p.update_running = lambda: False
+v2 = p.verify_after_update()
+check("once it has finished, the check runs and is final", v2 is not None and v2["final"] is True and v2["notified"] is False)
+sent.clear()
+os.environ["PREFLIGHT_CACHE_DIR"] = ""
+r = p.cmd_notify()
+os.environ["PREFLIGHT_CACHE_DIR"] = p.CACHE_DIR
+check("the service sends the after-update notification", r.get("after") is True and any("After updating" in a[7] for a in sent), sent)
+check("and only once", p.cmd_notify().get("after") is False)
+p.update_running = real_running
+
+# ---- Preflight writes only inside its own folders ----------------------------------------
 check("the welcome notification goes out once", p.cmd_welcome()["sent"] is True and p.cmd_welcome()["sent"] is False)
-check("the setup card is still waiting after the welcome", p.setup_state()["asked"] is False)
-check("not now is remembered and writes nothing", p.cmd_setup_skip()["ok"] and p.setup_state()["asked"] is True
-      and not os.path.exists(p.MENU_PATH.replace("menu.jsonc", "none")) and p.read_text(p.MENU_PATH) == original)
-os.remove(p.SETUP_PATH)
-check("install adds both", p.cmd_install() == {"ok": True, "hook": "added", "menu": "added"})
-check("adding both counts as an answer", p.setup_state()["asked"] and p.setup_state()["hook"] and p.setup_state()["menu"])
-check("install is idempotent", p.cmd_install() == {"ok": True, "hook": "present", "menu": "present"})
-menu = open(p.MENU_PATH).read()
-check("no comment follows a value on the same line (Omarchy's reader only strips whole-line comments)",
-      not any("//" in l and not l.strip().startswith("//") and "://" not in l for l in menu.splitlines()), menu)
-check("the hook exits quietly once the plugin is gone", "|| exit 0" in open(os.path.join(p.HOOKS_DIR, "post-update.d", "preflight")).read())
-p.cmd_uninstall()
-check("uninstall restores the menu file exactly", open(p.MENU_PATH).read() == original)
-check("uninstall removes the hook", not os.path.exists(os.path.join(p.HOOKS_DIR, "post-update.d", "preflight")))
-
-# ---- hooks Preflight didn't write are never touched -------------------------------------
-hp = p.hook_path()
-os.makedirs(os.path.dirname(hp), exist_ok=True)
-write(hp, "#!/bin/bash\necho my own post-update hook\n")
-check("someone else's hook at our path is refused, not overwritten",
-      p.install_hook() == "conflict" and "my own" in p.read_text(hp))
-check("setup reports the conflict", p.setup_state()["hookConflict"] is True and p.setup_state()["hook"] is False)
-check("uninstall keeps a hook it didn't write", p.uninstall_hook() == "kept" and os.path.exists(hp))
-os.remove(hp)
-target = os.path.join(TMP, "elsewhere.sh"); write(target, "#!/bin/bash\n")
-os.symlink(target, hp)
-check("a symlink at our path is refused", p.install_hook() == "conflict" and os.path.islink(hp) and p.read_text(target) == "#!/bin/bash\n")
-check("uninstall never removes a symlink", p.uninstall_hook() == "kept" and os.path.islink(hp))
-os.remove(hp)
-check("a fresh install writes the hook", p.install_hook() == "added" and p.owns_hook(hp))
-old_body = p.HOOK_BODY
-write(hp, old_body + "echo I changed this\n")
-check("an edited Preflight hook is no longer treated as ours", p.install_hook() == "conflict" and p.uninstall_hook() == "kept")
-os.remove(hp)
-p.install_hook()
-p.HOOK_BODY = old_body + "# a newer Preflight\n"
-check("an unchanged older Preflight hook is upgraded in place", p.install_hook() == "updated" and p.read_text(hp) == p.HOOK_BODY)
-check("and the unchanged hook it installed is removed", p.uninstall_hook() == "removed" and not os.path.exists(hp))
-p.HOOK_BODY = old_body
-
-# ---- a save that lands while Preflight works is never overwritten or deleted --------------
-def save_during_check(after_path, text):
-    """Wrap owns_hook so that, when it is asked about a moved-aside file, someone saves at after_path first."""
-    real = p.owns_hook
-    def wrapped(f):
-        if ".preflight-check-" in f and not os.path.lexists(after_path):
-            write(after_path, text)
-        return real(f)
-    return real, wrapped
-
-hp = p.hook_path()
-for f in os.listdir(os.path.dirname(hp)):
-    os.remove(os.path.join(os.path.dirname(hp), f))
-p.install_hook()
-real, p.owns_hook = save_during_check(hp, "#!/bin/bash\necho saved mid-uninstall\n")
-check("uninstall can't delete a hook saved while it worked",
-      p.uninstall_hook() == "removed" and "saved mid-uninstall" in p.read_text(hp))
-p.owns_hook = real
-os.remove(hp)
-p.install_hook()
-old_body = p.HOOK_BODY
-p.HOOK_BODY = old_body + "# a newer Preflight\n"
-real, p.owns_hook = save_during_check(hp, "#!/bin/bash\necho saved mid-upgrade\n")
-check("an upgrade can't overwrite a hook saved while it worked",
-      p.install_hook() == "conflict" and "saved mid-upgrade" in p.read_text(hp))
-p.owns_hook = real
-p.HOOK_BODY = old_body
-left = [f for f in os.listdir(os.path.dirname(hp)) if f != os.path.basename(hp)]
-check("anything left aside is hidden, so omarchy-hook never runs it", all(f.startswith(".") for f in left), left)
-for f in os.listdir(os.path.dirname(hp)):
-    os.remove(os.path.join(os.path.dirname(hp), f))
-
-theirs = os.path.join(TMP, "theirs.txt")
-write(theirs, "mine v1\n")
-def keep_but_save(f):
-    write(theirs, "mine v2\n")
-    return "keep", None, "kept"
-label, note = p.swap_file(theirs, keep_but_save)
-check("a file put back never replaces a newer save", p.read_text(theirs) == "mine v2\n" and label == "kept" and ".preflight-check-" in note, note)
-check("and the older copy is still there, hidden", any(".theirs.txt.preflight-check-" in f for f in os.listdir(TMP)))
-
-write(p.MENU_PATH, original)
-real_read = p.read_text
-def read_then_save(path, *a, **k):
-    out = real_read(path, *a, **k)
-    if ".preflight-check-" in path and not os.path.lexists(p.MENU_PATH):
-        with open(p.MENU_PATH, "w") as f:
-            f.write('{\n  "saved": {"label":"Saved mid-install"}\n}\n')
-    return out
-p.read_text = read_then_save
-check("adding the menu entry can't overwrite a menu saved while it worked",
-      p.install_menu() == "conflict" and "Saved mid-install" in real_read(p.MENU_PATH))
-p.read_text = real_read
-
-real_menu = os.path.join(TMP, "dotfiles", "omarchy-menu.jsonc")
-write(real_menu, original)
-os.remove(p.MENU_PATH)
-os.symlink(real_menu, p.MENU_PATH)
-check("a symlinked menu is edited where it points, and stays a symlink",
-      p.install_menu() == "added" and os.path.islink(p.MENU_PATH) and '"update.preflight"' in p.read_text(real_menu))
-check("and the entry comes out the same way", p.uninstall_menu() == "removed" and os.path.islink(p.MENU_PATH) and p.read_text(real_menu) == original)
-os.remove(p.MENU_PATH)
-write(p.MENU_PATH, original)
+check("the how-to-open card shows until Got it", p.intro_state()["seen"] is False and p.cmd_intro_seen()["ok"] and p.intro_state()["seen"] is True)
+check("the card offers lines to paste, not edits", "SUPER + ALT + U" in p.intro_state()["keybinding"] and '"update.preflight"' in p.intro_state()["menuLine"])
+try:
+    p.write_json(os.path.join(TMP, "config", "omarchy", "anything.json"), {})
+    refused = False
+except PermissionError:
+    refused = True
+check("writing anywhere outside its own folders is refused", refused and not os.path.exists(os.path.join(TMP, "config", "omarchy", "anything.json")))
+for cmd in ("install", "uninstall", "setup-skip"):
+    check(f"the removed '{cmd}' command does nothing", p.main(["preflight.py", cmd]) == 2)
+write(p.CONFIG_PATH, '{"checkHours": 3, "showTechnical": true}')
+before_cfg = open(p.CONFIG_PATH).read()
+check("your config file is read", p.load_config()["checkHours"] == 3 and p.load_config()["showTechnical"] is True)
+p.cmd_set("showTechnical", "false")
+check("the panel's switches are saved in Preflight's own folder, never your config file",
+      open(p.CONFIG_PATH).read() == before_cfg and p.load_config()["showTechnical"] is False
+      and p.read_json(p.SETTINGS_PATH)["showTechnical"] is False)
+os.remove(p.CONFIG_PATH)
 
 # ---- GitHub issue search: hardware only when opted in -----------------------------------
 sent_q = []
@@ -391,11 +322,51 @@ p.github_get, p.hardware_terms = real_get, real_terms
 check("hardware lookups are off unless set", p.load_config()["hardwareLookups"] is False)
 check("the setting can be turned on", p.cmd_set("hardwareLookups", "true")["ok"] and p.load_config()["hardwareLookups"] is True)
 p.cmd_set("hardwareLookups", "false")
-write(os.path.join(TMP, "menu-out.jsonc"), "")
-p.MENU_PATH = os.path.join(TMP, "menu-check.jsonc")
-write(p.MENU_PATH, original)
-p.cmd_install()
-print("MENU_FILE_FOR_NODE " + p.MENU_PATH)
+# The menu line the README and card offer, pasted into a menu file, for Omarchy's own parser (tests/run.sh).
+menu_check = os.path.join(TMP, "menu-check.jsonc")
+write(menu_check, '{\n  "personal": {"label":"Personal"},\n  // a comment\n  ' + p.MENU_LINE.replace('"update.preflight"', '"update.preflight"') + '\n}\n')
+print("MENU_FILE_FOR_NODE " + menu_check)
+
+readme = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "README.md"), encoding="utf-8").read()
+check("the README's shortcut line is exactly the one the card offers", p.KEYBINDING in readme)
+check("the README's menu line is exactly the tested one", p.MENU_LINE in readme)
+
+# ---- the real program, in a throwaway home: only its own folders change --------------------
+import subprocess, tempfile as _tf
+home = _tf.mkdtemp(prefix="preflight-home-")
+decoys = {
+    ".config/omarchy/extensions/omarchy-menu.jsonc": '{\n  "personal": {"label":"Personal"}\n}\n',
+    ".config/omarchy/hooks/post-update.d/preflight": "#!/bin/bash\necho someone else's hook\n",
+    ".config/omarchy/preflight.json": '{"checkHours": 6}\n',
+    ".config/hypr/bindings.lua": "-- mine\n",
+}
+for rel, text in decoys.items():
+    write(os.path.join(home, rel), text)
+def tree(root):
+    out = {}
+    for d, _, files in os.walk(root):
+        for f in files:
+            full = os.path.join(d, f)
+            st = os.lstat(full)
+            out[os.path.relpath(full, root)] = (st.st_mtime_ns, st.st_size, p.file_digest(full) if os.path.isfile(full) else "")
+    return out
+before = tree(home)
+env = {k: v for k, v in os.environ.items() if not k.startswith(("PREFLIGHT_", "XDG_CONFIG", "XDG_CACHE", "XDG_STATE"))}
+env.update({"HOME": home, "PREFLIGHT_NO_GITHUB": "1", "PREFLIGHT_NO_NOTIFY": "1"})
+backend = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend", "preflight.py")
+for args in (["status"], ["notify"], ["welcome"], ["intro-seen"], ["set", "showTechnical", "true"],
+             ["set", "hardwareLookups", "true"], ["begin-update"], ["dismiss-verify"], ["report"],
+             ["install"], ["uninstall"], ["setup-skip"]):
+    subprocess.run(["python3", backend] + args, env=env, capture_output=True, timeout=300)
+after = tree(home)
+changed = sorted(k for k in after if before.get(k) != after[k])
+allowed = (".cache/omarchy-preflight/", ".local/state/omarchy-preflight/")
+check("every command leaves your menu, hooks, config and bindings byte-for-byte alone",
+      all(before[k] == after.get(k) for k in decoys), [k for k in decoys if before[k] != after.get(k)])
+check("everything it wrote is inside its own two folders", changed and all(k.startswith(allowed) for k in changed),
+      [k for k in changed if not k.startswith(allowed)])
+check("and it really did save its switches there", os.path.exists(os.path.join(home, ".local/state/omarchy-preflight/settings.json")))
+shutil.rmtree(home, ignore_errors=True)
 
 # ---- "don't make users guess": every finding says what to do -----------------------
 p.installed_version = lambda pkg: {"evince": "48-1", "imv": "5-1"}.get(pkg, "")

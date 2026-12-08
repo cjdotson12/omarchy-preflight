@@ -4,11 +4,13 @@ import Quickshell.Io
 import "Model.js" as Model
 
 // Preflight's background half. Loaded when the shell starts, no window. It:
-//   - writes nothing outside its own folders on its own: the post-update hook and the Update > Preflight
-//     menu entry are added only when you press "Add both" on the panel's setup card,
+//   - writes only inside its own folders (~/.cache/omarchy-preflight, ~/.local/state/omarchy-preflight):
+//     never your menu, hooks or settings files,
 //   - looks for a pending Omarchy release every few hours (same pace as the built-in update icon),
 //   - builds the report as soon as one appears,
-//   - and sends one notification whenever the risk for that release changes.
+//   - sends one notification whenever the risk for that release changes,
+//   - and, after an update (the shell restarts partway through one), waits for it to finish, checks that your
+//     plugins still load, and sends one notification with the result.
 // The panel reads everything it shows from here (the shell hands it this object as `service`).
 Item {
   id: root
@@ -89,9 +91,9 @@ Item {
     p.running = true
   }
 
-  // The setup card's two answers. Both refresh the status so the card goes away.
-  function setUp(accept) {
-    var p = oneShot.createObject(root, { command: argv([accept ? "install" : "setup-skip"]) })
+  // The "how to open Preflight" card's Got it.
+  function introSeen() {
+    var p = oneShot.createObject(root, { command: argv(["intro-seen"]) })
     p.exited.connect(function() { root.refresh(false) })
     p.running = true
   }
@@ -104,10 +106,14 @@ Item {
       var s = Model.parseStatus(stdout.text)
       root.status = s
       if (!s.ok) return
-      // First run: one notification pointing at the setup card (the backend makes sure it's sent once).
-      if (!s.setup.asked) welcomeProc.running = true
+      // First run: one "Preflight is on" notification (the backend makes sure it's sent once).
+      if (!s.intro.seen) welcomeProc.running = true
       if (s.report && (!root.report.ok || root.report.target !== s.report.target || root.report.generatedAt !== s.report.generatedAt)) root.loadReport()
-      if (s.report) notifyProc.running = true
+      // Sends at most one notification per change in risk, and one after each update.
+      notifyProc.running = true
+      // An update is still running (the shell restarts partway through one): look again shortly, so the
+      // after-update check runs as soon as it finishes.
+      if (s.updating) updatingTimer.restart()
       // A new Omarchy release appeared and nothing has looked at it yet.
       if (root.autoAnalyze && s.target !== "" && !s.report && !root.analyzing && root._autoAnalyzedFor !== s.target) {
         root._autoAnalyzedFor = s.target
@@ -155,6 +161,12 @@ Item {
     function open(): void { root.openPanel("") }
     function refresh(): void { root.refresh(true) }
     function analyze(): void { root.analyze() }
+  }
+
+  Timer {
+    id: updatingTimer
+    interval: 30000
+    onTriggered: root.refresh(false)
   }
 
   Timer {

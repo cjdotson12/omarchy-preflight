@@ -4,14 +4,15 @@
 
 **Know what an Omarchy update will change on your computer, and whether it's safe, before you run it.**
 
-In Omarchy it goes by **Preflight** for short: that's the name in the menu, its notifications and the plugin ID.
+In Omarchy it goes by **Preflight** for short: that's the name on its notifications and in the plugin ID.
 
 When a new Omarchy release is waiting, Preflight downloads it in the background, compares it with this computer, and
 sends you one notification: *"Omarchy 4.6 is ready to install. Safe to update. 12 things will look or work
-differently; click to see."* Click it, or open **Update → Preflight** in the Omarchy menu.
+differently; click to see."* Click it to open the report. To open it any time, add a shortcut or menu entry
+yourself ([Opening Preflight](#opening-preflight)).
 
-The first time it runs, Preflight sends one notification, *"Preflight is on"*, and the panel shows a short setup card.
-It changes nothing in your settings until you answer it (see [Setup](#setup)).
+**Preflight only writes inside its own two folders.** It never edits your menu, hooks, shortcuts or settings
+files (see [What it reads, writes and sends](#what-it-reads-writes-and-sends)).
 
 The report opens on an **Overview** that answers the three questions everyone has, at a glance:
 - **Is it safe?** A verdict card, then three tiles: how much it downloads, whether you'll need to restart, and
@@ -40,11 +41,10 @@ What it checks:
   reported on GitHub for this release (and, if you choose, for your computer model), **what's new**, and the
   **safety net** (the snapshot).
 
-**After every update** (once you've added the after-update check), however you started it (the ⟳ icon, the menu, or
-a terminal), Preflight checks that every
-plugin you had on is still on and loading without errors, and that your edited files survived. It prints the result in
-the update terminal, sends a notification, and if something broke, says what to do about it and offers to restore the snapshot Omarchy
-took before the update.
+**After every update**, however you started it (the ⟳ icon, the menu, or a terminal), Preflight checks that every
+plugin you had on is still on and loading without errors, and that your edited files survived. The shell restarts
+partway through an update; Preflight waits until the update has finished, checks once, and sends one notification.
+If something broke, it says what to do about it and offers to restore the snapshot Omarchy took before the update.
 
 ```
 omarchy plugin add https://github.com/cjdotson12/omarchy-preflight.git --enable
@@ -61,39 +61,36 @@ and SDDM, deleted 22 `omarchy-*` commands, and runs about 200 new migrations. Pr
 ## How it fits into Omarchy
 Preflight adds nothing to the bar. Omarchy's own ⟳ update icon stays where it is.
 
-### Setup
-Preflight writes nothing outside its own plugin and cache folders on its own. The first time you open it, a card
-offers two optional extras and says exactly where each one goes:
-
-- **Update → Preflight in the Omarchy menu**: one line, with a comment marking it, in
-  `~/.config/omarchy/extensions/omarchy-menu.jsonc`.
-- **Check your plugins after every update**: a short script at `~/.config/omarchy/hooks/post-update.d/preflight`,
-  which `omarchy update` runs when it finishes. If a file you or another tool made is already at that path,
-  Preflight leaves it alone and tells you, rather than replacing it.
-
-**Add both** adds them. **Not now** adds nothing and stops asking. Preflight still checks for updates and notifies
-you; you just won't get the after-update check. You can add them later from a terminal:
-```
-python3 ~/.config/omarchy/plugins/io.github.cjdotson12.preflight/backend/preflight.py install
-```
-
 | Piece | What it does |
 | --- | --- |
-| **Service** | Runs in the shell with no window. Every 6 hours (the same pace as the ⟳ icon) it checks for a pending Omarchy release, builds the report when one appears, and notifies you when the risk changes. Each risk level notifies once. |
-| **Panel** | The report window. Opened from the notification, the menu, or a keybinding. |
-| **Menu entry** (optional) | **Update → Preflight**, added to `~/.config/omarchy/extensions/omarchy-menu.jsonc` when you choose it. Omarchy's menu adds user entries at the end of a submenu, so it sits below "Time". |
-| **Post-update hook** (optional) | `~/.config/omarchy/hooks/post-update.d/preflight`, added when you choose it. `omarchy update` runs it after the new version is in place. |
-
-Both extras are tagged so they can be removed cleanly, and both do nothing once the plugin is gone.
+| **Service** | Runs in the shell with no window. Every 6 hours (the same pace as the ⟳ icon) it checks for a pending Omarchy release, builds the report when one appears, and notifies you when the risk changes. After an update it waits for the update to finish, checks your plugins, and notifies you once. |
+| **Panel** | The report window. Opened from its notifications, or a shortcut or menu entry you add. |
 
 **One limit:** clicking the ⟳ icon still starts the update straight away. A plugin can't put Preflight in front of it
-without replacing that widget, so the notification and the menu entry are what get you to look first. If you'd rather
+without replacing that widget, so the "ready to install" notification is what gets you to look first. If you'd rather
 have only one way to update, `omarchy plugin disable omarchy.system-update` removes the icon.
 
-### A keybinding
-Add this to `~/.config/hypr/bindings.lua`:
+### Opening Preflight
+Its notifications open it. To open it any time, add one of these yourself. Preflight doesn't edit these files, so
+they stay entirely yours. The first time you open the panel, a card shows the shortcut line with a copy button.
+
+**A shortcut** (Super + Alt + U). Paste at the end of `~/.config/hypr/bindings.lua`
+(open it with `omarchy launch editor ~/.config/hypr/bindings.lua`):
 ```lua
 o.bind("SUPER + ALT + U", "Preflight", "omarchy-shell shell summon io.github.cjdotson12.preflight {}")
+```
+
+**Update → Preflight in the Omarchy menu.** Paste inside the outer `{ }` of
+`~/.config/omarchy/extensions/omarchy-menu.jsonc`, after the last entry (add a comma after that entry if it has none).
+Omarchy adds it at the end of the Update submenu:
+```jsonc
+"update.preflight": {"icon":"󰗕","label":"Preflight","description":"See what the next update changes here","action":"omarchy-shell shell summon io.github.cjdotson12.preflight {}"},
+```
+
+**The after-update check printed in the update terminal** (optional; the notification already tells you). Install
+the hook that ships with the plugin using Omarchy's own command:
+```
+omarchy hook install post-update ~/.config/omarchy/plugins/io.github.cjdotson12.preflight/extras/preflight
 ```
 
 ## In the report
@@ -120,7 +117,9 @@ From scripts: `omarchy-shell shell summon io.github.cjdotson12.preflight '{}'` (
 last update), `omarchy-shell preflight refresh`, `omarchy-shell preflight analyze`.
 
 ## Settings
-Optional, in `~/.config/omarchy/preflight.json`:
+The panel's switches (**T** for technical details, **Include my computer** on the Known problems page) are saved in
+Preflight's own `~/.local/state/omarchy-preflight/settings.json`. You can also set defaults yourself in
+`~/.config/omarchy/preflight.json`, which Preflight reads and never writes:
 ```json
 {"checkHours": 6, "autoAnalyze": true, "githubLookups": true, "hardwareLookups": false, "showTechnical": false}
 ```
@@ -133,14 +132,18 @@ Optional, in `~/.config/omarchy/preflight.json`:
 | `showTechnical` | false | Start with technical details showing. The panel's T key changes it |
 
 ## What it reads, writes and sends
+- **Writes** only inside its own two folders, and the code refuses any other path:
+  - `~/.cache/omarchy-preflight/`: downloaded packages, reports, its own copy of the sync databases, and copies of
+    any Omarchy files you've edited (so an update that replaces one loses nothing).
+  - `~/.local/state/omarchy-preflight/`: the panel's switches and whether you've seen the first-run card.
+
+  Each file is written in full and then swapped in, so nothing ever reads half of one. It never edits your menu,
+  hooks, shortcuts or settings files.
 - **Downloads** the pending `omarchy` and `omarchy-settings` packages from **your own configured pacman mirror**, or
-  reuses pacman's cache, into `~/.cache/omarchy-preflight/`. They are unpacked there and read as text. **Nothing from
-  them runs.** It keeps its own copy of the sync databases there too, so it never clashes with the ⟳ icon's check.
+  reuses pacman's cache. They are unpacked into the cache and read as text. **Nothing from them runs.** Its own copy
+  of the sync databases means it never clashes with the ⟳ icon's check.
 - **Reads** your `~/.config/hypr/*.lua`, your plugins in `~/.config/omarchy/plugins/`, `pacman -Qkk` for the two
   Omarchy packages, your DMI model name, the GPU vendor, and the shell's log (for plugin errors after an update).
-- **Writes** the menu entry and the hook described above, only after you choose them on the setup card. It also
-  keeps copies of any Omarchy files you've edited in `~/.cache/omarchy-preflight/edits/`, and saves the technical
-  details switch in `~/.config/omarchy/preflight.json`.
 - **Runs**, only when you press a button: **Update now** opens a terminal running `omarchy update`, which asks before
   it starts. **Restore snapshot…** opens Omarchy's snapshot picker in a terminal, where you choose and confirm.
 - **Sends**, when GitHub lookups are on, anonymous requests to `api.github.com`: the releases list and one issue
@@ -157,26 +160,28 @@ Optional, in `~/.config/omarchy/preflight.json`:
 ## Update and remove
 ```
 omarchy plugin update io.github.cjdotson12.preflight
-```
-To remove it, take out the menu entry and the hook first, then the plugin:
-```
-python3 ~/.config/omarchy/plugins/io.github.cjdotson12.preflight/backend/preflight.py uninstall
 omarchy plugin remove io.github.cjdotson12.preflight
 ```
-`uninstall` removes only the hook Preflight wrote, and only if it's unchanged; a hook you edited or replaced stays.
-If you skip the first step, the menu entry hides itself and the hook exits immediately, so nothing breaks. Delete
-`~/.cache/omarchy-preflight/` and `~/.config/omarchy/preflight.json` any time.
+Removing the plugin removes everything it installed. Delete `~/.cache/omarchy-preflight/` and
+`~/.local/state/omarchy-preflight/` too if you like. If you added a shortcut, menu entry or hook yourself, take those
+lines or files out the same way you added them. Left in place, they do nothing once the plugin is gone: the
+optional hook exits straight away.
+
+**Upgrading from 0.3 or earlier:** those versions could add the menu entry and hook for you. They keep working, and
+Preflight no longer touches them. To remove them yourself: delete `~/.config/omarchy/hooks/post-update.d/preflight`,
+and in `~/.config/omarchy/extensions/omarchy-menu.jsonc` delete each `// added by Preflight` line and the line after it.
 
 ## Development
 ```
 tests/run.sh                                   # everything below
-python3 tests/backend_test.py                  # analysis, notifications, before/after, hook and menu install
+python3 tests/backend_test.py                  # analysis, notifications, before/after, writes stay in its folders
 node tests/model_test.js                       # UI parsing, URL allow-list, views
 python3 backend/preflight.py analyze | jq .    # the real thing, against your pending update
 ```
-On an Omarchy machine, `tests/run.sh` also checks the menu file with Omarchy's own menu parser. The backend prints
-one JSON object per command: `status`, `analyze`, `report`, `notify`, `welcome`, `begin-update`, `dismiss-verify`,
-`install`, `setup-skip`, `uninstall`. `post-update` prints plain text for the update terminal.
+On an Omarchy machine, `tests/run.sh` also checks the README's menu line with Omarchy's own menu parser. The backend
+prints one JSON object per command: `status`, `analyze`, `report`, `notify`, `welcome`, `intro-seen`, `begin-update`,
+`dismiss-verify`, `set`. `post-update` prints plain text for the update terminal. The backend test also runs every
+command against a throwaway home folder and checks that nothing outside Preflight's two folders changed.
 
 Editing the QML doesn't always show up live, because the shell caches compiled plugins (Omarchy issue #6981). Run
 `omarchy restart shell` after changing it.
