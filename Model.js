@@ -239,19 +239,20 @@ function parseStatus(raw) {
 // A missing answer counts as answered, so an old backend never makes the card nag.
 function parseSetup(raw) {
   var s = raw && typeof raw === "object" ? raw : {}
-  return { menu: s.menu === true, hook: s.hook === true, asked: s.asked !== false,
+  return { menu: s.menu === true, hook: s.hook === true, hookConflict: s.hookConflict === true, asked: s.asked !== false,
            menuPath: str(s.menuPath || "~/.config/omarchy/extensions/omarchy-menu.jsonc", 200),
            hookPath: str(s.hookPath || "~/.config/omarchy/hooks/post-update.d/preflight", 200) }
 }
 
 function parseConfig(c) {
-  var cfg = { checkHours: 6, autoAnalyze: true, githubLookups: true, showTechnical: false }
+  var cfg = { checkHours: 6, autoAnalyze: true, githubLookups: true, hardwareLookups: false, showTechnical: false }
   if (!c || typeof c !== "object") return cfg
   if (typeof c.showTechnical === "boolean") cfg.showTechnical = c.showTechnical
   var h = Math.floor(num(c.checkHours))
   if (h >= 1 && h <= 48) cfg.checkHours = h
   if (typeof c.autoAnalyze === "boolean") cfg.autoAnalyze = c.autoAnalyze
   if (typeof c.githubLookups === "boolean") cfg.githubLookups = c.githubLookups
+  if (typeof c.hardwareLookups === "boolean") cfg.hardwareLookups = c.hardwareLookups
   return cfg
 }
 

@@ -82,6 +82,13 @@ Item {
     }
   }
 
+  // The Known problems page's opt-in: include this computer's model in the GitHub search, then look again.
+  function setHardwareLookups(on) {
+    var p = oneShot.createObject(root, { command: argv(["set", "hardwareLookups", on ? "true" : "false"]) })
+    p.exited.connect(function() { root.refresh(false); root.analyze() })
+    p.running = true
+  }
+
   // The setup card's two answers. Both refresh the status so the card goes away.
   function setUp(accept) {
     var p = oneShot.createObject(root, { command: argv([accept ? "install" : "setup-skip"]) })

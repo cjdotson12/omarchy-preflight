@@ -483,6 +483,22 @@ Item {
                     }
                   }
 
+                  // Setup found someone else's file where the after-update hook goes, and left it alone.
+                  RowLayout {
+                    visible: root.status.setup.hookConflict
+                    width: parent.width
+                    spacing: Style.space(10)
+                    PlainText { Layout.alignment: Qt.AlignTop; text: root.infoGlyph; color: root.dim }
+                    PlainText {
+                      Layout.fillWidth: true
+                      wrapMode: Text.Wrap
+                      font.pixelSize: Style.font.bodySmall
+                      color: root.dim
+                      text: "The after-update check isn't on: a file Preflight didn't write is already at " + root.status.setup.hookPath
+                            + ", so Preflight left it alone. Move that file elsewhere, then add the check from the setup card or with preflight.py install."
+                    }
+                  }
+
                   // The three facts everyone asks: how big, will it restart, can I undo it.
                   RowLayout {
                     width: parent.width
@@ -617,6 +633,23 @@ Item {
                     Repeater {
                       model: root.current ? root.current.items : []
                       ItemRow { required property var modelData; width: detailCol.width; entry: modelData }
+                    }
+                  }
+                  // Hardware-specific issue searches are opt-in; this is the switch, next to the values it sends.
+                  RowLayout {
+                    visible: root.current !== null && root.current.id === "issues" && root.svc !== null
+                             && root.current.items.some(function(i) { return i.title.indexOf("computers like yours") >= 0 })
+                    spacing: Style.space(8)
+                    Button {
+                      text: root.status.config.hardwareLookups ? "Stop including my computer" : "Include my computer"
+                      bordered: !root.status.config.hardwareLookups
+                      foreground: root.foreground
+                      accent: root.accent
+                      enabled: root.svc !== null && !root.svc.analyzing
+                      tooltipText: root.status.config.hardwareLookups
+                        ? "Search GitHub for this release's regressions only"
+                        : "Adds the values listed above to the GitHub issue search, then checks again"
+                      onClicked: root.svc.setHardwareLookups(!root.status.config.hardwareLookups)
                     }
                   }
                   PlainText {

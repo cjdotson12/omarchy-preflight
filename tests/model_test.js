@@ -111,6 +111,8 @@ check("sizes split into value and label", M.splitFact("3.0 GB to download").valu
 
 // ---- setup card ------------------------------------------------------------------------
 check("a missing setup field never shows the card", M.parseStatus({ ok: true }).setup.asked === true)
+check("hardware lookups default off", M.parseStatus({ ok: true }).config.hardwareLookups === false)
+check("a hook conflict is read", M.parseStatus({ ok: true, setup: { hookConflict: true } }).setup.hookConflict === true)
 check("an unanswered setup shows the card", M.parseStatus({ ok: true, setup: { asked: false } }).setup.asked === false)
 
 // ---- text ----------------------------------------------------------------------------

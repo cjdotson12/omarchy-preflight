@@ -35,7 +35,8 @@ What it checks:
 - **Your settings files.** Which of your `~/.config` files have newer defaults you can take
   (`omarchy refresh config …`), and which keep your edits.
 - **System updates** (kernel, Hyprland, graphics drivers, in a table saying what each one does), **known problems**
-  reported on GitHub for your computer model, **what's new**, and the **safety net** (the snapshot).
+  reported on GitHub for this release (and, if you choose, for your computer model), **what's new**, and the
+  **safety net** (the snapshot).
 
 **After every update** (once you've added the after-update check), however you started it (the ⟳ icon, the menu, or
 a terminal), Preflight checks that every
@@ -65,7 +66,8 @@ offers two optional extras and says exactly where each one goes:
 - **Update → Preflight in the Omarchy menu**: one line, with a comment marking it, in
   `~/.config/omarchy/extensions/omarchy-menu.jsonc`.
 - **Check your plugins after every update**: a short script at `~/.config/omarchy/hooks/post-update.d/preflight`,
-  which `omarchy update` runs when it finishes.
+  which `omarchy update` runs when it finishes. If a file you or another tool made is already at that path,
+  Preflight leaves it alone and tells you, rather than replacing it.
 
 **Add both** adds them. **Not now** adds nothing and stops asking. Preflight still checks for updates and notifies
 you; you just won't get the after-update check. You can add them later from a terminal:
@@ -118,13 +120,14 @@ last update), `omarchy-shell preflight refresh`, `omarchy-shell preflight analyz
 ## Settings
 Optional, in `~/.config/omarchy/preflight.json`:
 ```json
-{"checkHours": 6, "autoAnalyze": true, "githubLookups": true, "showTechnical": false}
+{"checkHours": 6, "autoAnalyze": true, "githubLookups": true, "hardwareLookups": false, "showTechnical": false}
 ```
 | Setting | Default | |
 | --- | --- | --- |
 | `checkHours` | 6 | How often to look for updates (`checkupdates`, which needs no root) |
 | `autoAnalyze` | true | Download the pending `omarchy` and `omarchy-settings` packages (about 20 MB) and build the report as soon as a release appears |
 | `githubLookups` | true | Fetch release notes and open issues from GitHub. Set to false to use only your own pacman mirror |
+| `hardwareLookups` | false | Also search GitHub issues for your computer's model family, GPU vendor (NVIDIA) or CPU type (aarch64). The Known problems page shows the exact values and has a button to turn this on or off |
 | `showTechnical` | false | Start with technical details showing. The panel's T key changes it |
 
 ## What it reads, writes and sends
@@ -138,9 +141,11 @@ Optional, in `~/.config/omarchy/preflight.json`:
   details switch in `~/.config/omarchy/preflight.json`.
 - **Runs**, only when you press a button: **Update now** opens a terminal running `omarchy update`, which asks before
   it starts. **Restore snapshot…** opens Omarchy's snapshot picker in a terminal, where you choose and confirm.
-- **Sends**, when GitHub lookups are on, anonymous requests to `api.github.com`: the releases list and up to four
-  issue searches containing your laptop's model family (e.g. "ThinkPad X1 Carbon 7th") and GPU vendor. No account or
-  token is used.
+- **Sends**, when GitHub lookups are on, anonymous requests to `api.github.com`: the releases list and one issue
+  search for regressions in the new version (`in:title "4.6" regression`). Nothing about your computer is in them.
+  Only if you turn on `hardwareLookups` (the **Include my computer** button on the Known problems page, which lists
+  the exact values first) do up to three more searches add your model family (e.g. "ThinkPad X1 Carbon 7th"), GPU
+  vendor or CPU type. No account or token is used.
 
 ## Requirements
 - Omarchy 4.5 or later, with the Quattro shell
@@ -156,6 +161,7 @@ To remove it, take out the menu entry and the hook first, then the plugin:
 python3 ~/.config/omarchy/plugins/io.github.cjdotson12.preflight/backend/preflight.py uninstall
 omarchy plugin remove io.github.cjdotson12.preflight
 ```
+`uninstall` removes only the hook Preflight wrote, and only if it's unchanged; a hook you edited or replaced stays.
 If you skip the first step, the menu entry hides itself and the hook exits immediately, so nothing breaks. Delete
 `~/.cache/omarchy-preflight/` and `~/.config/omarchy/preflight.json` any time.
 
