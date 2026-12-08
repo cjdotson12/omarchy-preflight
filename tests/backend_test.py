@@ -278,6 +278,55 @@ check("the hook exits quietly once the plugin is gone", "|| exit 0" in open(os.p
 p.cmd_uninstall()
 check("uninstall restores the menu file exactly", open(p.MENU_PATH).read() == original)
 check("uninstall removes the hook", not os.path.exists(os.path.join(p.HOOKS_DIR, "post-update.d", "preflight")))
+
+# ---- hooks Preflight didn't write are never touched -------------------------------------
+hp = p.hook_path()
+os.makedirs(os.path.dirname(hp), exist_ok=True)
+write(hp, "#!/bin/bash\necho my own post-update hook\n")
+check("someone else's hook at our path is refused, not overwritten",
+      p.install_hook() == "conflict" and "my own" in p.read_text(hp))
+check("setup reports the conflict", p.setup_state()["hookConflict"] is True and p.setup_state()["hook"] is False)
+check("uninstall keeps a hook it didn't write", p.uninstall_hook() == "kept" and os.path.exists(hp))
+os.remove(hp)
+target = os.path.join(TMP, "elsewhere.sh"); write(target, "#!/bin/bash\n")
+os.symlink(target, hp)
+check("a symlink at our path is refused", p.install_hook() == "conflict" and os.path.islink(hp) and p.read_text(target) == "#!/bin/bash\n")
+check("uninstall never removes a symlink", p.uninstall_hook() == "kept" and os.path.islink(hp))
+os.remove(hp)
+check("a fresh install writes the hook", p.install_hook() == "added" and p.owns_hook(hp))
+old_body = p.HOOK_BODY
+write(hp, old_body + "echo I changed this\n")
+check("an edited Preflight hook is no longer treated as ours", p.install_hook() == "conflict" and p.uninstall_hook() == "kept")
+os.remove(hp)
+p.install_hook()
+p.HOOK_BODY = old_body + "# a newer Preflight\n"
+check("an unchanged older Preflight hook is upgraded in place", p.install_hook() == "updated" and p.read_text(hp) == p.HOOK_BODY)
+check("and the unchanged hook it installed is removed", p.uninstall_hook() == "removed" and not os.path.exists(hp))
+p.HOOK_BODY = old_body
+
+# ---- GitHub issue search: hardware only when opted in -----------------------------------
+sent_q = []
+def fake_get(path, params=None):
+    sent_q.append(params["q"]); return {"items": []}
+real_get, real_terms = p.github_get, p.hardware_terms
+p.github_get = fake_get
+p.hardware_terms = lambda profile: [("Your computer's model family", "ThinkPad X1 Carbon 7th"), ("Your graphics card maker", "NVIDIA")]
+prof = {"gpus": ["nvidia"], "arch": "x86_64", "dmi": "ThinkPad"}
+sec = p.check_known_issues("4.6.0-1", prof)
+check("by default only the generic regression search is sent", len(sent_q) == 1 and "regression" in sent_q[0]
+      and "ThinkPad" not in " ".join(sent_q) and "NVIDIA" not in " ".join(sent_q), sent_q)
+offer = next((i for i in sec["items"] if "computers like yours" in i["title"]), None)
+check("the opt-in lists exactly what it would send, always visible",
+      offer is not None and [r["name"] for r in offer["visual"]["rows"]] == ["ThinkPad X1 Carbon 7th", "NVIDIA"], offer)
+check("the default title doesn't claim to know your computer", sec["title"].startswith("Known problems in Omarchy"), sec["title"])
+sent_q.clear()
+sec = p.check_known_issues("4.6.0-1", prof, hardware=True)
+check("opting in adds the hardware searches", any("ThinkPad X1 Carbon 7th" in q for q in sent_q) and any("NVIDIA" in q for q in sent_q), sent_q)
+check("opting in can be undone from the same place", any("hardwareLookups false" in i.get("command", "") for i in sec["items"]))
+p.github_get, p.hardware_terms = real_get, real_terms
+check("hardware lookups are off unless set", p.load_config()["hardwareLookups"] is False)
+check("the setting can be turned on", p.cmd_set("hardwareLookups", "true")["ok"] and p.load_config()["hardwareLookups"] is True)
+p.cmd_set("hardwareLookups", "false")
 write(os.path.join(TMP, "menu-out.jsonc"), "")
 p.MENU_PATH = os.path.join(TMP, "menu-check.jsonc")
 write(p.MENU_PATH, original)

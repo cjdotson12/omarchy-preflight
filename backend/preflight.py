@@ -59,8 +59,11 @@ CONFIG_PATH = os.environ.get("PREFLIGHT_CONFIG") or os.path.join(XDG_CONFIG, "om
 
 
 def load_config():
-    """Optional ~/.config/omarchy/preflight.json: {"checkHours": 6, "autoAnalyze": true, "githubLookups": true}."""
-    cfg = {"checkHours": 6, "autoAnalyze": True, "githubLookups": True, "showTechnical": False}
+    """Optional ~/.config/omarchy/preflight.json:
+    {"checkHours": 6, "autoAnalyze": true, "githubLookups": true, "hardwareLookups": false, "showTechnical": false}.
+    hardwareLookups is off until you turn it on: only then does the GitHub issue search include your model family,
+    GPU vendor or CPU architecture."""
+    cfg = {"checkHours": 6, "autoAnalyze": True, "githubLookups": True, "hardwareLookups": False, "showTechnical": False}
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             user = json.load(f)
@@ -69,7 +72,7 @@ def load_config():
     if isinstance(user, dict):
         if isinstance(user.get("checkHours"), int) and 1 <= user["checkHours"] <= 48:
             cfg["checkHours"] = user["checkHours"]
-        for k in ("autoAnalyze", "githubLookups", "showTechnical"):
+        for k in ("autoAnalyze", "githubLookups", "hardwareLookups", "showTechnical"):
             if isinstance(user.get(k), bool):
                 cfg[k] = user[k]
     return cfg
@@ -1293,20 +1296,30 @@ def check_release_notes(current, target):
     return sec
 
 
-def check_known_issues(target, profile):
-    tgt = upstream_version(target)
-    major_minor = ".".join(re.findall(r"\d+", tgt)[:2])
+def hardware_terms(profile):
+    """What a hardware-specific issue search would send, as (what it is, the value). Read locally; sent only
+    when hardwareLookups is on."""
     terms = []
     family = read_text("/sys/class/dmi/id/product_family", 128).strip()
     if family and family.lower() not in ("default string", "to be filled by o.e.m.", "system product name"):
-        terms.append(f'"{family}"')
-    for g in profile["gpus"]:
-        if g == "nvidia":
-            terms.append("NVIDIA")
+        terms.append(("Your computer's model family", family))
+    if "nvidia" in profile["gpus"]:
+        terms.append(("Your graphics card maker", "NVIDIA"))
     if profile["arch"] == "aarch64":
-        terms.append("aarch64")
-    queries = [f"repo:{GITHUB_REPO} is:issue is:open {t}" for t in terms]
-    queries.append(f'repo:{GITHUB_REPO} is:issue is:open in:title "{major_minor}" regression')
+        terms.append(("Your processor type", "aarch64"))
+    return terms
+
+
+def check_known_issues(target, profile, hardware=None):
+    """Open Omarchy issues worth knowing about. By default the only search sent is a generic one for regressions
+    in this release; your hardware is added to the search only when you opt in (hardwareLookups)."""
+    hardware = CONFIG["hardwareLookups"] if hardware is None else hardware
+    tgt = upstream_version(target)
+    major_minor = ".".join(re.findall(r"\d+", tgt)[:2])
+    terms = hardware_terms(profile)
+    queries = [f'repo:{GITHUB_REPO} is:issue is:open in:title "{major_minor}" regression']
+    if hardware:
+        queries += [f'repo:{GITHUB_REPO} is:issue is:open "{value}"' for _, value in terms]
     seen, items = set(), []
     errors = 0
     for q in queries[:4]:
@@ -1320,22 +1333,36 @@ def check_known_issues(target, profile):
             if not isinstance(num, int) or num in seen:
                 continue
             seen.add(num)
-            reactions = (it.get("reactions") or {}).get("total_count", 0)
-            d = item("info", f"#{num} {it.get('title', '')}", "",
-                     f"https://github.com/{GITHUB_REPO}/issues/{num}",
-                     meta=f"{plural(it.get('comments', 0), 'comment', 'comments')} · last active {str(it.get('updated_at', ''))[:10]}")
-            items.append(d)
+            items.append(item("info", f"#{num} {it.get('title', '')}", "",
+                              f"https://github.com/{GITHUB_REPO}/issues/{num}",
+                              meta=f"{plural(it.get('comments', 0), 'comment', 'comments')} · last active "
+                                   f"{str(it.get('updated_at', ''))[:10]}"))
     if errors == len(queries[:4]):
         items = [item("info", "Couldn't reach GitHub to look for known problems", "Check your connection and press Check again.")]
-    hw = clip(family or profile["dmi"], 60)
-    sec = section("issues", "Known problems on computers like yours", items[:12], f"None reported for {hw}",
-                  f"{len(items[:12])} open reports" if items else f"None reported for {hw}",
-                  explain=f"Open bug reports on Omarchy's GitHub that mention your {hw}"
-                          + (" or your graphics card" if "nvidia" in profile["gpus"] else "")
-                          + ", or regressions in this release. Other people reported them; they may already "
-                          "affect you today and aren't necessarily caused by this update. Click one to read it, "
-                          "or to add a comment if it happens to you too.")
-    sec["hardware"] = hw
+    items = items[:12]
+    if terms and not hardware:
+        items.append(item("info", "Also look for problems reported on computers like yours",
+                          "Off until you turn it on. Turning it on adds only the values below to the GitHub search.",
+                          "Nothing to do. If you want it, press Include my computer below, or run the command.",
+                          f"python3 ~/.config/omarchy/plugins/{PLUGIN_ID}/backend/preflight.py set hardwareLookups true",
+                          "Searches sent today: " + "; ".join(queries),
+                          table([{"name": value, "note": label, "tag": "not sent"} for label, value in terms])))
+    elif terms:
+        items.append(item("info", "Searching for problems on computers like yours",
+                          "You turned this on. The GitHub search includes only the values below.",
+                          "Nothing to do. To stop, press Stop including my computer below, or run the command.",
+                          f"python3 ~/.config/omarchy/plugins/{PLUGIN_ID}/backend/preflight.py set hardwareLookups false",
+                          "Searches sent: " + "; ".join(queries),
+                          table([{"name": value, "note": label, "tag": "sent"} for label, value in terms])))
+    found = sum(1 for i in items if i["title"].startswith("#"))
+    title = "Known problems on computers like yours" if hardware and terms else f"Known problems in Omarchy {major_minor}"
+    sec = section("issues", title, items, "None reported",
+                  plural(found, "open report", "open reports") if found else "None reported",
+                  explain="Open bug reports on Omarchy's GitHub about regressions in this release"
+                          + (", or that mention your computer" if hardware and terms else "")
+                          + ". Other people reported them; they may already affect you today and aren't necessarily "
+                          "caused by this update. Click one to read it, or to add a comment if it happens to you too.")
+    sec["hardware"] = bool(hardware and terms)
     return sec
 
 
@@ -1819,40 +1846,75 @@ def uninstall_menu():
     return "removed"
 
 
-def install_hook():
-    d = os.path.join(HOOKS_DIR, "post-update.d")
-    path = os.path.join(d, HOOK_NAME)
+def hook_path():
+    return os.path.join(HOOKS_DIR, "post-update.d", HOOK_NAME)
+
+
+def owns_hook(path):
+    """True only for a regular file whose contents are exactly a hook Preflight wrote: this version's, or the one
+    whose fingerprint Preflight recorded when it installed it. Symlinks and edited files are never ours."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
     if read_text(path) == HOOK_BODY:
-        return "present"
-    os.makedirs(d, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+        return True
+    recorded = (read_json(SETUP_PATH, {}) or {}).get("hookDigest")
+    return bool(recorded) and file_digest(path) == recorded
+
+
+def install_hook():
+    path = hook_path()
+    if os.path.lexists(path):
+        if not owns_hook(path):
+            return "conflict"  # someone else's file (or one you edited): leave it exactly as it is
+        if read_text(path) == HOOK_BODY:
+            mark_setup(hookDigest=hashlib.sha256(HOOK_BODY.encode()).hexdigest())
+            return "present"
+        # An older Preflight hook, unchanged since Preflight wrote it: replace it in one step.
+        tmp = path + ".preflight-new"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(HOOK_BODY)
+        os.replace(tmp, path)
+        mark_setup(hookDigest=hashlib.sha256(HOOK_BODY.encode()).hexdigest())
+        return "updated"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        # O_EXCL: if a file appears at this path in the meantime, fail rather than overwrite it.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755)
+    except FileExistsError:
+        return "conflict"
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(HOOK_BODY)
     os.chmod(path, 0o755)
+    mark_setup(hookDigest=hashlib.sha256(HOOK_BODY.encode()).hexdigest())
     return "added"
 
 
 def uninstall_hook():
-    path = os.path.join(HOOKS_DIR, "post-update.d", HOOK_NAME)
-    if os.path.isfile(path) and PLUGIN_ID in read_text(path):
-        os.remove(path)
-        return "removed"
-    return "absent"
+    path = hook_path()
+    if not os.path.lexists(path):
+        return "absent"
+    if not owns_hook(path):
+        return "kept"  # not Preflight's, or changed since: never deleted
+    os.remove(path)
+    return "removed"
 
 
 # Preflight writes nothing outside its own folders until you say so. The panel shows a setup card listing
 # exactly what "install" adds; "install" and "setup-skip" both record that you answered.
 
 def setup_present():
-    hook = os.path.join(HOOKS_DIR, "post-update.d", HOOK_NAME)
+    hook = hook_path()
     menu = os.path.exists(MENU_PATH) and f'"{MENU_ID}"' in strip_jsonc_comments(read_text(MENU_PATH))
-    return {"hook": os.path.isfile(hook), "menu": bool(menu)}
+    return {"hook": owns_hook(hook), "menu": bool(menu), "hookConflict": os.path.lexists(hook) and not owns_hook(hook)}
 
 
 def setup_state():
     present = setup_present()
     answered = (read_json(SETUP_PATH, {}) or {}).get("answered") is True
-    return {"hook": present["hook"], "menu": present["menu"], "asked": answered or present["hook"] or present["menu"],
-            "hookPath": os.path.join(HOOKS_DIR, "post-update.d", HOOK_NAME).replace(HOME, "~"),
+    return {"hook": present["hook"], "menu": present["menu"], "hookConflict": present["hookConflict"],
+            "asked": answered or present["hook"] or present["menu"],
+            "hookPath": hook_path().replace(HOME, "~"),
             "menuPath": MENU_PATH.replace(HOME, "~")}
 
 
@@ -1892,8 +1954,8 @@ def cmd_uninstall():
 
 def cmd_set(key, value):
     """Change one setting in ~/.config/omarchy/preflight.json (the panel's technical-details switch uses this)."""
-    if key not in ("showTechnical", "autoAnalyze", "githubLookups") or value not in ("true", "false"):
-        return {"ok": False, "error": "usage: set showTechnical|autoAnalyze|githubLookups true|false"}
+    if key not in ("showTechnical", "autoAnalyze", "githubLookups", "hardwareLookups") or value not in ("true", "false"):
+        return {"ok": False, "error": "usage: set showTechnical|autoAnalyze|githubLookups|hardwareLookups true|false"}
     cfg = read_json(CONFIG_PATH, {})
     cfg = cfg if isinstance(cfg, dict) else {}
     cfg[key] = value == "true"
