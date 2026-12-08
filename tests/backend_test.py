@@ -304,6 +304,70 @@ check("an unchanged older Preflight hook is upgraded in place", p.install_hook()
 check("and the unchanged hook it installed is removed", p.uninstall_hook() == "removed" and not os.path.exists(hp))
 p.HOOK_BODY = old_body
 
+# ---- a save that lands while Preflight works is never overwritten or deleted --------------
+def save_during_check(after_path, text):
+    """Wrap owns_hook so that, when it is asked about a moved-aside file, someone saves at after_path first."""
+    real = p.owns_hook
+    def wrapped(f):
+        if ".preflight-check-" in f and not os.path.lexists(after_path):
+            write(after_path, text)
+        return real(f)
+    return real, wrapped
+
+hp = p.hook_path()
+for f in os.listdir(os.path.dirname(hp)):
+    os.remove(os.path.join(os.path.dirname(hp), f))
+p.install_hook()
+real, p.owns_hook = save_during_check(hp, "#!/bin/bash\necho saved mid-uninstall\n")
+check("uninstall can't delete a hook saved while it worked",
+      p.uninstall_hook() == "removed" and "saved mid-uninstall" in p.read_text(hp))
+p.owns_hook = real
+os.remove(hp)
+p.install_hook()
+old_body = p.HOOK_BODY
+p.HOOK_BODY = old_body + "# a newer Preflight\n"
+real, p.owns_hook = save_during_check(hp, "#!/bin/bash\necho saved mid-upgrade\n")
+check("an upgrade can't overwrite a hook saved while it worked",
+      p.install_hook() == "conflict" and "saved mid-upgrade" in p.read_text(hp))
+p.owns_hook = real
+p.HOOK_BODY = old_body
+left = [f for f in os.listdir(os.path.dirname(hp)) if f != os.path.basename(hp)]
+check("anything left aside is hidden, so omarchy-hook never runs it", all(f.startswith(".") for f in left), left)
+for f in os.listdir(os.path.dirname(hp)):
+    os.remove(os.path.join(os.path.dirname(hp), f))
+
+theirs = os.path.join(TMP, "theirs.txt")
+write(theirs, "mine v1\n")
+def keep_but_save(f):
+    write(theirs, "mine v2\n")
+    return "keep", None, "kept"
+label, note = p.swap_file(theirs, keep_but_save)
+check("a file put back never replaces a newer save", p.read_text(theirs) == "mine v2\n" and label == "kept" and ".preflight-check-" in note, note)
+check("and the older copy is still there, hidden", any(".theirs.txt.preflight-check-" in f for f in os.listdir(TMP)))
+
+write(p.MENU_PATH, original)
+real_read = p.read_text
+def read_then_save(path, *a, **k):
+    out = real_read(path, *a, **k)
+    if ".preflight-check-" in path and not os.path.lexists(p.MENU_PATH):
+        with open(p.MENU_PATH, "w") as f:
+            f.write('{\n  "saved": {"label":"Saved mid-install"}\n}\n')
+    return out
+p.read_text = read_then_save
+check("adding the menu entry can't overwrite a menu saved while it worked",
+      p.install_menu() == "conflict" and "Saved mid-install" in real_read(p.MENU_PATH))
+p.read_text = real_read
+
+real_menu = os.path.join(TMP, "dotfiles", "omarchy-menu.jsonc")
+write(real_menu, original)
+os.remove(p.MENU_PATH)
+os.symlink(real_menu, p.MENU_PATH)
+check("a symlinked menu is edited where it points, and stays a symlink",
+      p.install_menu() == "added" and os.path.islink(p.MENU_PATH) and '"update.preflight"' in p.read_text(real_menu))
+check("and the entry comes out the same way", p.uninstall_menu() == "removed" and os.path.islink(p.MENU_PATH) and p.read_text(real_menu) == original)
+os.remove(p.MENU_PATH)
+write(p.MENU_PATH, original)
+
 # ---- GitHub issue search: hardware only when opted in -----------------------------------
 sent_q = []
 def fake_get(path, params=None):
