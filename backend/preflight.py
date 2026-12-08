@@ -26,7 +26,9 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1801,31 +1803,76 @@ def strip_jsonc_comments(text):
     return "".join(out)
 
 
-def install_menu():
-    text = read_text(MENU_PATH) if os.path.exists(MENU_PATH) else "{\n}\n"
-    if f'"{MENU_ID}"' in strip_jsonc_comments(text):
-        return "present"
+# ---- changing a file someone else may be saving at the same moment
+#
+# Checking a file and then replacing or deleting it by name leaves a gap: a save that lands in between gets
+# overwritten or deleted. So Preflight never acts on a name after checking it. It moves the file to a private
+# hidden name first (rename is atomic), decides based on exactly that file, and writes any new version with
+# O_EXCL, so a save that landed in the meantime wins. Files it doesn't change go back with link(), which never
+# replaces an existing name. Hidden names don't run as hooks: omarchy-hook runs post-update.d/*, and * skips
+# dotfiles.
+
+def _aside_name(path, tag):
+    d, base = os.path.split(path)
+    return os.path.join(d, f".{base}.preflight-{tag}-{os.getpid()}-{secrets.token_hex(4)}")
+
+
+def _put_back(aside, path):
+    """Return a moved file to its name without replacing anything saved there since. True if it went back;
+    otherwise it stays, untouched, at its hidden name next to the newer file."""
+    try:
+        os.link(aside, path, follow_symlinks=False)
+    except OSError:
+        return False
+    os.unlink(aside)
+    return True
+
+
+def swap_file(path, decide, mode=None):
+    """Change the file at path based on decide(file) -> (action, text, label), where action is "write" (replace
+    it with text), "delete", or "keep". Returns (label, note); label is "absent" if nothing was there and
+    "conflict" if a save landed while Preflight worked (that save is kept). note names any file left aside."""
+    aside = _aside_name(path, "check")
+    try:
+        os.rename(path, aside)
+    except FileNotFoundError:
+        return "absent", ""
+    action, text, label = decide(aside)
+    if action == "keep":
+        return label, ("" if _put_back(aside, path) else f"left at {aside} because a newer file was saved at {path}")
+    if action == "write":
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         stat.S_IMODE(os.lstat(aside).st_mode) if mode is None else mode)
+        except FileExistsError:
+            kept = _aside_name(path, "kept")
+            os.rename(aside, kept)
+            return "conflict", f"a newer file was saved at {path}; Preflight kept it and left the version it read at {kept}"
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+    os.unlink(aside)
+    return label, ""
+
+
+def menu_target():
+    # A menu file managed by a dotfiles tool is often a symlink: edit the file it points to, keep the link.
+    return os.path.realpath(MENU_PATH) if os.path.islink(MENU_PATH) else MENU_PATH
+
+
+def menu_with_entry(text):
+    """The menu text with Preflight's entry added, or None when the file doesn't look like a JSONC object."""
     code = strip_jsonc_comments(text).rstrip()
     close = text.rfind("}")
     if close < 0 or not code.endswith("}"):
-        return "unreadable"
+        return None
     # The last real entry needs a comma after it when it has none; a comma on its own line is valid JSONC
     # and avoids rewriting a line the user owns.
     body = code[:-1].rstrip()
     insert = MENU_MARK + "  ,\n" if body and body[-1] not in "{," else ""
-    new = text[:close].rstrip("\n") + "\n" + insert + MENU_MARK + MENU_LINE + text[close:]
-    os.makedirs(os.path.dirname(MENU_PATH), exist_ok=True)
-    tmp = MENU_PATH + ".preflight.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(new)
-    os.replace(tmp, MENU_PATH)
-    return "added"
+    return text[:close].rstrip("\n") + "\n" + insert + MENU_MARK + MENU_LINE + text[close:]
 
 
-def uninstall_menu():
-    if not os.path.exists(MENU_PATH):
-        return "absent"
-    text = read_text(MENU_PATH)
+def menu_without_entry(text):
     src = text.splitlines(keepends=True)
     lines, skip = [], False
     for l in src:
@@ -1839,11 +1886,48 @@ def uninstall_menu():
         if "added by Preflight" in l and (f'"{MENU_ID}"' in l or l.strip().startswith(",")):
             continue
         lines.append(l)
-    if len(lines) == len(src):
+    return None if len(lines) == len(src) else "".join(lines)
+
+
+def install_menu():
+    path = menu_target()
+    if os.path.exists(path) and f'"{MENU_ID}"' in strip_jsonc_comments(read_text(path)):
+        return "present"
+    if not os.path.lexists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        except FileExistsError:
+            pass  # created meanwhile: go through the swap below like any existing file
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(menu_with_entry("{\n}\n"))
+            return "added"
+
+    def decide(f):
+        if os.path.islink(f) or not os.path.isfile(f):
+            return "keep", None, "unreadable"
+        text = read_text(f)
+        if f'"{MENU_ID}"' in strip_jsonc_comments(text):
+            return "keep", None, "present"
+        new = menu_with_entry(text)
+        return ("write", new, "added") if new is not None else ("keep", None, "unreadable")
+    label, _ = swap_file(path, decide)
+    return label
+
+
+def uninstall_menu():
+    path = menu_target()
+    if not os.path.exists(path) or menu_without_entry(read_text(path)) is None:
         return "absent"
-    with open(MENU_PATH, "w", encoding="utf-8") as f:
-        f.write("".join(lines))
-    return "removed"
+
+    def decide(f):
+        if os.path.islink(f) or not os.path.isfile(f):
+            return "keep", None, "absent"
+        new = menu_without_entry(read_text(f))
+        return ("write", new, "removed") if new is not None else ("keep", None, "absent")
+    label, _ = swap_file(path, decide)
+    return label
 
 
 def hook_path():
@@ -1861,22 +1945,30 @@ def owns_hook(path):
     return bool(recorded) and file_digest(path) == recorded
 
 
+def _record_hook():
+    mark_setup(hookDigest=hashlib.sha256(HOOK_BODY.encode()).hexdigest())
+
+
 def install_hook():
     path = hook_path()
     if os.path.lexists(path):
+        # Quick look by name, so someone else's file is never even moved. The decision that counts is made
+        # again on the moved file inside swap_file.
         if not owns_hook(path):
-            return "conflict"  # someone else's file (or one you edited): leave it exactly as it is
+            return "conflict"
         if read_text(path) == HOOK_BODY:
-            mark_setup(hookDigest=hashlib.sha256(HOOK_BODY.encode()).hexdigest())
+            _record_hook()
             return "present"
-        # An older Preflight hook, unchanged since Preflight wrote it: replace it in one step.
-        tmp = path + ".preflight-new"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(HOOK_BODY)
-        os.replace(tmp, path)
-        mark_setup(hookDigest=hashlib.sha256(HOOK_BODY.encode()).hexdigest())
-        return "updated"
+
+        def decide(f):
+            if not owns_hook(f):
+                return "keep", None, "conflict"
+            return "write", HOOK_BODY, "updated"
+        label, _ = swap_file(path, decide, 0o755)
+        if label == "updated":
+            _record_hook()
+        if label != "absent":
+            return label
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         # O_EXCL: if a file appears at this path in the meantime, fail rather than overwrite it.
@@ -1885,8 +1977,7 @@ def install_hook():
         return "conflict"
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(HOOK_BODY)
-    os.chmod(path, 0o755)
-    mark_setup(hookDigest=hashlib.sha256(HOOK_BODY.encode()).hexdigest())
+    _record_hook()
     return "added"
 
 
@@ -1895,9 +1986,12 @@ def uninstall_hook():
     if not os.path.lexists(path):
         return "absent"
     if not owns_hook(path):
-        return "kept"  # not Preflight's, or changed since: never deleted
-    os.remove(path)
-    return "removed"
+        return "kept"  # not Preflight's, or changed since: never moved, never deleted
+
+    def decide(f):
+        return ("delete", None, "removed") if owns_hook(f) else ("keep", None, "kept")
+    label, _ = swap_file(path, decide)
+    return label
 
 
 # Preflight writes nothing outside its own folders until you say so. The panel shows a setup card listing
