@@ -1,8 +1,10 @@
-# Preflight for Omarchy
+# Update Preflight
 
-![Preflight: know what an Omarchy update will change on your computer, before you run it. The report shows a safe-to-update verdict, download size, restart and undo, and each app the update swaps.](preview.png)
+![Update Preflight: know what an Omarchy update will change on your computer, before you run it. The report shows a safe-to-update verdict, download size, restart and undo, and each app the update swaps.](preview.png)
 
 **Know what an Omarchy update will change on your computer, and whether it's safe, before you run it.**
+
+In Omarchy it goes by **Preflight** for short: that's the name in the menu, its notifications and the plugin ID.
 
 When a new Omarchy release is waiting, Preflight downloads it in the background, compares it with this computer, and
 sends you one notification: *"Omarchy 4.6 is ready to install. Safe to update. 12 things will look or work

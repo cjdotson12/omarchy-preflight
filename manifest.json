@@ -1,11 +1,14 @@
 {
   "schemaVersion": 1,
   "id": "io.github.cjdotson12.preflight",
-  "name": "Preflight",
-  "version": "0.2.0",
+  "name": "Update Preflight",
+  "version": "0.3.0",
   "author": "cjdotson",
   "license": "MIT",
-  "description": "Know what an Omarchy update will break on your machine before you run it: plugins that use removed shell APIs, shortcut clashes, packages it removes, edits it overwrites, open issues for your hardware. Afterwards it checks everything still loads. Open with Update > Preflight, or from its notification.",
+  "description": "Is it safe to update? See what the next Omarchy update will change on your computer before you run it: apps it swaps, programs it removes, shortcuts and plugins it affects, and whether you'll need to restart. Afterwards it can check your plugins still work, with a snapshot to roll back.",
   "kinds": ["service", "panel"],
-  "entryPoints": {"service": "Service.qml", "panel": "Panel.qml"}
+  "entryPoints": {
+    "service": "Service.qml",
+    "panel": "Panel.qml"
+  }
 }
