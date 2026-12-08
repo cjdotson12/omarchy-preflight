@@ -29,6 +29,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -961,6 +962,113 @@ def change_visual(desc):
     return None
 
 
+PKG_NAME = re.compile(r"^[a-z0-9][a-z0-9@._+-]*$")
+
+
+def _shell_lines(text):
+    """The script's commands, one logical line each: comments dropped, backslash continuations joined."""
+    lines = []
+    for raw in text.replace("\\\n", " ").splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#"):
+            lines.append(line)
+    return lines
+
+
+def _tokens(line):
+    try:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>")
+        lex.whitespace_split = True
+        lex.commenters = "#"
+        return list(lex)
+    except ValueError:  # unbalanced quotes on one line of a multi-line string: not a command we can read
+        return []
+
+
+def _script_variables(lines):
+    """What each shell variable in a migration can hold, as raw words: from for-loops, array literals
+    (name=(...), name+=(...)), plain assignments and mapfile. Values stay raw ("$pkg", "nautilus") and are
+    resolved later, so a list built in a loop (targets+=("$pkg") inside "for pkg in a b") resolves to a and b."""
+    sources = {}
+    for line in lines:
+        for m in re.finditer(r"\bfor\s+(\w+)\s+in\s+([^;]+?)\s*(?:;|$)", line):
+            sources.setdefault(m.group(1), []).extend(_tokens(m.group(2)))
+        for m in re.finditer(r"(?:^|[\s;(&|])(\w+)\+?=\(([^)]*)\)", line):
+            sources.setdefault(m.group(1), []).extend(_tokens(m.group(2)))
+        m = re.match(r"^(?:local\s+|declare\s+\S+\s+)?(\w+)=(?!\()(.*)$", line)
+        if m:
+            # name=$(... "$other" ...) or name="$other": it can hold what the variables it reads hold.
+            sources.setdefault(m.group(1), []).extend("$" + v for v in re.findall(r"\$\{?(\w+)", m.group(2)))
+        m = re.search(r"\bmapfile\s+(?:-\w+\s+)*(\w+)\s*<<<\s*\"?\$\{?(\w+)", line)
+        if m:
+            sources.setdefault(m.group(1), []).append("$" + m.group(2))
+    return sources
+
+
+def _resolve(word, sources, depth=0):
+    """Package names a word can stand for: itself when literal, or what its variable can hold."""
+    m = re.fullmatch(r"\$\{?(\w+)(?:\[[@*]\])?\}?", word)
+    if not m:
+        return {word} if PKG_NAME.match(word) else set()
+    if depth > 6:
+        return set()
+    out = set()
+    for w in sources.get(m.group(1), []):
+        out |= _resolve(w, sources, depth + 1)
+    return out
+
+
+def package_changes(text):
+    """(added, removed, cascade) package names in a migration script. Removals are omarchy-pkg-drop/remove and
+    pacman -R in any form (sudo, -Rn, -Rns, -Rc), including lists built earlier in the script. Dry runs
+    (--print) and commands quoted inside echo messages are not removals. cascade is True when the script
+    removes with -c, which also takes whatever depends on the named packages."""
+    lines = _shell_lines(text)
+    sources = _script_variables(lines)
+    added, removed, cascade = set(), set(), False
+    for line in lines:
+        toks = _tokens(line)
+        for i, t in enumerate(toks):
+            if t in ("omarchy-pkg-add", "omarchy-pkg-drop", "omarchy-pkg-remove"):
+                kind, args = ("add" if t.endswith("add") else "drop"), toks[i + 1:]
+            elif t == "pacman" and i + 1 < len(toks) and re.fullmatch(r"-R\w*|--remove", toks[i + 1]):
+                kind, args = "drop", toks[i + 2:]
+                if "c" in toks[i + 1][2:] or "--cascade" in args:
+                    cascade = True
+            else:
+                continue
+            words = []
+            for a in args:
+                if a in (";", "&", "&&", "|", "||", ")", "(", "<", ">", ">>") or re.fullmatch(r"\d?>.*|&>.*", a):
+                    break
+                words.append(a)
+            if kind == "drop" and any(w in ("--print", "-p") or re.fullmatch(r"-\w*p\w*", w) for w in words):
+                continue  # a dry run: lists what would go, removes nothing
+            names = set()
+            for w in words:
+                if not w.startswith("-"):
+                    names |= _resolve(w, sources)
+            (added if kind == "add" else removed).update(names)
+    return added, removed, cascade
+
+
+def has_launcher_entry(pkg):
+    """True for a package you'd open as an app: it installs an entry in the app launcher."""
+    code, stdout, _ = run(["pacman", "-Qlq", pkg], timeout=10)
+    return code == 0 and any(l.startswith("/usr/share/applications/") and l.endswith(".desktop") for l in stdout.splitlines())
+
+
+def removal_cascade(packages):
+    """Installed packages pacman -Rc would also remove along with these: what depends on them. A read-only dry
+    run (--print) that needs no root and changes nothing."""
+    if not packages:
+        return set()
+    code, stdout, _ = run(["pacman", "-Rc", "--print", "--print-format", "%n"] + list(packages), timeout=30)
+    if code != 0:
+        return set()
+    return {l.strip() for l in stdout.splitlines() if PKG_NAME.match(l.strip())}
+
+
 def plugins_calling(packages):
     """[(plugin name, program)] for user plugins whose code mentions a program from these packages."""
     programs = set()
@@ -1000,7 +1108,7 @@ def check_migrations(new, profile):
         files = []
     pending = [f for f in files if f not in done]
     notice, looks, tuning, tools, other, maybe, skipped = [], [], [], [], [], [], 0
-    adds, drops = set(), set()
+    adds, drops, cascades = set(), set(), set()
     for f in pending:
         text = read_text(os.path.join(mdir, f), 256 * 1024)
         m = re.search(r'^echo\s+"((?:[^"\\]|\\.)*)"', text, re.M)
@@ -1009,9 +1117,10 @@ def check_migrations(new, profile):
         if scope == "other":
             skipped += 1
             continue
-        for cmd, pk in re.findall(r"omarchy-pkg-(add|drop|remove)\s+([^\n;&|]+)", text):
-            names = [x for x in pk.split() if re.match(r"^[a-z0-9][a-z0-9@._+-]*$", x)]
-            (adds if cmd == "add" else drops).update(names)
+        added, dropped, cascade = package_changes(text)
+        adds.update(added)
+        drops.update(dropped)
+        cascades.update(dropped if cascade else ())
         if scope == "maybe":
             maybe.append(desc)
         elif NOTICE_RE.search(desc):
@@ -1026,14 +1135,23 @@ def check_migrations(new, profile):
             other.append(desc)
 
     items = []
-    removed = sorted(p for p in drops if installed_version(p))
+    removed = set(p for p in drops if installed_version(p))
+    removed |= removal_cascade(sorted(cascades & removed))
+    removed = sorted(removed)
     if removed:
         desc = package_descriptions(removed)
         users = plugins_calling(removed)
+        # Apps you open (they have a launcher entry) first, then add-ons and libraries, so the title names
+        # Nautilus rather than nautilus-python.
+        apps = [p for p in removed if has_launcher_entry(p)]
+        removed = apps + [p for p in removed if p not in apps]
+        extras = len(removed) - len(apps)
         items.append(item("high" if users else "warn",
-                          f"Removes {plural(len(removed), 'program', 'programs')} you have: {listing(removed)}",
+                          f"Removes {plural(len(removed), 'program', 'programs')} you have: {listing(removed, 4)}",
                           (f"Your plugin {users[0][0]} uses {users[0][1]}, so it will stop working properly. " if users else "")
-                          + "Omarchy's own apps take their place.",
+                          + "Omarchy's own apps take their place."
+                          + (f" {plural(extras, 'is an add-on or library', 'are add-ons or libraries')} that went with them."
+                             if apps and extras else ""),
                           "If you use any of them, reinstall them after updating. Otherwise nothing to do.",
                           "omarchy pkg add " + " ".join(removed),
                           "Removed by: " + ", ".join(sorted(set(d for d in notice if any(r in d.lower() for r in removed))))[:400],

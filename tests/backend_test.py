@@ -175,6 +175,46 @@ for desc, want in cases:
     got = p.migration_scope(desc, profile)
     check(f"scope {want}: {desc[:50]}", got == want, got)
 
+# ---- package removals, in every shape the 4.6 migrations use -----------------------------
+nautilus_like = """echo "Replace Nautilus with Files as the file manager"
+# Nautilus goes, with its extensions
+nautilus_packages=()
+for package_name in nautilus nautilus-python sushi; do
+  installed=$(pacman -Qq "$package_name" 2>/dev/null) && nautilus_packages+=("$installed")
+done
+removing=()
+if (( ${#nautilus_packages[@]} )); then
+  removal=$(pacman -Rc --print --print-format %n "${nautilus_packages[@]}")
+  mapfile -t removing <<<"$removal"
+fi
+if [[ -z $needed_by ]]; then
+  sudo pacman -Rn --noconfirm "${removing[@]}"
+fi
+"""
+_, r, c = p.package_changes(nautilus_like)
+check("a list built in a loop and removed with pacman -R is found", r == {"nautilus", "nautilus-python", "sushi"}, r)
+check("pacman -Rc marks it as taking dependents too", c is True)
+kvantum_like = """targets=()
+for pkg in kvantum-qt5 kvantum; do
+  pacman -Q "$pkg" &>/dev/null && targets+=("$pkg")
+done
+if pacman -Rs --print "${targets[@]}" >/dev/null 2>&1; then
+  sudo pacman -Rns --noconfirm "${targets[@]}" ||
+    echo "Could not remove Kvantum" >&2
+fi
+"""
+check("a list of loop variables resolves to the names", p.package_changes(kvantum_like)[1] == {"kvantum", "kvantum-qt5"})
+check("a dry run (--print) alone is not a removal", p.package_changes('pacman -Rs --print cups-browsed >/dev/null\n')[1] == set())
+check("plain sudo pacman -Rn is a removal", p.package_changes("  sudo pacman -Rn --noconfirm yaru-icon-theme\n")[1] == {"yaru-icon-theme"})
+check("a command quoted in an echo message is not a removal",
+      p.package_changes('echo "remove it then with: omarchy-pkg-drop linux-n1x linux-n1x-headers"\n')[1] == set())
+check("a commented-out removal is not a removal", p.package_changes("# omarchy-pkg-drop evince\n")[1] == set())
+check("omarchy-pkg-drop with an array literal is found",
+      p.package_changes("to_drop=()\nto_drop+=(dell-xps13-sidecar-amps)\nomarchy-pkg-drop \"${to_drop[@]}\"\n")[1] == {"dell-xps13-sidecar-amps"})
+check("omarchy-pkg-drop with names still works", p.package_changes("omarchy-pkg-drop imv mpv-mpris\n")[1] == {"imv", "mpv-mpris"})
+check("additions are still found", p.package_changes("omarchy-pkg-add papers xdg-user-dirs\n")[0] == {"papers", "xdg-user-dirs"})
+check("a script that removes nothing reports nothing", p.package_changes("echo hi\nhyprctl reload\n") == (set(), set(), False))
+
 # ---- versions --------------------------------------------------------------------
 check("upstream version strips epoch and pkgrel", p.upstream_version("1:7.3.6-11") == "7.3.6")
 check("rc versions get a dash", p.upstream_version("4.6.0rc3-1") == "4.6.0-rc3", p.upstream_version("4.6.0rc3-1"))
